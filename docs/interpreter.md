@@ -29,7 +29,7 @@ when a value reaches a sink that checks one of its labels.
 ```rust
 use ecs240_project::interp::{Interpreter, Request};
 
-// `program` is an `ast::AST`, normally produced by the parser.
+// `program` is an `ast::Ast`, normally produced by the parser.
 let mut interpreter = Interpreter::new(program)?; // Err if a declaration is wrong
 interpreter.run(&[
     Request::new("search", &[("name", "O'Brien")]),

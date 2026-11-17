@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
-use crate::ast::{AST, Decl, Expr, Item, Literal, Op, Page, Stmt};
+use crate::ast::{Ast, Decl, Expr, Item, Literal, Op, Page, Stmt};
 
 /// A set of taint labels, such as `{html, sql}`.
 pub type Labels = BTreeSet<String>;
@@ -164,7 +164,7 @@ pub struct Interpreter {
 
 impl Interpreter {
     /// Checks the declarations and sets up the store variables.
-    pub fn new(program: AST) -> Result<Self, String> {
+    pub fn new(program: Ast) -> Result<Self, String> {
         let mut declared_kinds = Labels::new();
         let mut rules = HashMap::new();
         let mut stores = HashMap::new();
@@ -525,10 +525,10 @@ mod tests {
         ]
     }
 
-    fn program(decls: Vec<Decl>, pages: Vec<Page>) -> AST {
+    fn program(decls: Vec<Decl>, pages: Vec<Page>) -> Ast {
         let mut items: Vec<Item> = decls.into_iter().map(Item::Decl).collect();
         items.extend(pages.into_iter().map(Item::Page));
-        AST { items }
+        Ast { items }
     }
 
     fn run_with(decls: Vec<Decl>, pages: Vec<Page>, requests: &[Request]) -> Vec<Event> {

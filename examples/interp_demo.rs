@@ -8,9 +8,9 @@
 //! - `post` saves a comment in the store `comments`, and `show` displays it
 //!   in a later request, so there is a stored XSS.
 //!
-//! The AST is written by hand here, because the parser is not ready yet.
+//! The AST is written by hand here.
 
-use ecs240_project::ast::{AST, Decl, Expr, Item, Literal, Op, Page, Stmt};
+use ecs240_project::ast::{Ast, Decl, Expr, Item, Literal, Op, Page, Stmt};
 use ecs240_project::interp::{Interpreter, Request};
 
 fn s(text: &str) -> Expr {
@@ -117,7 +117,7 @@ fn main() {
     let mut items: Vec<Item> = declarations().into_iter().map(Item::Decl).collect();
     items.push(Item::Page(search_page()));
     items.extend(comment_pages().into_iter().map(Item::Page));
-    let program = AST { items };
+    let program = Ast { items };
 
     let mut interpreter = Interpreter::new(program).expect("valid declarations");
     let requests = [
