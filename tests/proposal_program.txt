@@ -1,0 +1,12 @@
+kind sql; kind html;
+source input(field) taints sql, html;
+sink execute_sql(query) checks sql;
+sink render_html(text) checks html;
+sanitizer sanitize_sql(text) removes sql;
+page search {
+    name = input("name");
+    safe_name = sanitize_sql(name);
+    query = "SELECT * FROM users WHERE name='";
+    execute_sql(query + safe_name + "'");
+    render_html("<p>" + name + "</p>");
+}
