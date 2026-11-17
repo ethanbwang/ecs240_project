@@ -37,13 +37,13 @@ source code --parser--> AST --+--> interpreter --> queries, responses, violation
 
 ## Status
 
-| Part | Code | Owner | Status |
-|---|---|---|---|
-| AST | `src/ast.rs` | Ethan | done |
-| Parser | | Ethan | not in the repo yet |
-| Interpreter | `src/interp.rs` | Zhijie | done |
-| Analyzer | | Wilson | not in the repo yet |
-| Command line | `src/main.rs` | Noah | not in the repo yet |
+| Part | Code | Status |
+|---|---|---|
+| AST | `src/ast.rs` | done |
+| Parser | | not in the repo yet |
+| Interpreter | `src/interp.rs` | done |
+| Analyzer | | not in the repo yet |
+| Command line | `src/main.rs` | not in the repo yet |
 
 ---
 
