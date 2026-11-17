@@ -34,7 +34,7 @@ impl<'a> Parser<'a> {
     }
 
     // Parse a program
-    pub fn parse(&mut self) -> ParseResult<AST> {
+    pub fn parse(&mut self) -> ParseResult<Ast> {
         let mut items = Vec::new();
         while *self.peek() != Token::Eof {
             let item = match self.peek() {
@@ -43,7 +43,7 @@ impl<'a> Parser<'a> {
             };
             items.push(item);
         }
-        Ok(AST { items })
+        Ok(Ast { items })
     }
 
     // Helpers
@@ -278,7 +278,7 @@ impl<'a> Parser<'a> {
 }
 
 #[allow(dead_code)]
-pub fn parse_program(src: &str) -> Result<AST, Box<dyn std::error::Error>> {
+pub fn parse_program(src: &str) -> Result<Ast, Box<dyn std::error::Error>> {
     // Parse source file into AST
     let prog = Prog::from_text(src)?;
     Ok(Parser::new(&prog).parse()?)
@@ -288,7 +288,7 @@ pub fn parse_program(src: &str) -> Result<AST, Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
 
-    fn parse(src: &str) -> AST {
+    fn parse(src: &str) -> Ast {
         parse_program(src).unwrap_or_else(|e| panic!("{e}"))
     }
 
@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn proposal_program() {
         let ast = parse(include_str!("../tests/proposal_program.txt"));
-        let expected_ast = AST {
+        let expected_ast = Ast {
             items: vec![
                 Item::Decl(Decl::Kind("sql".into())),
                 Item::Decl(Decl::Kind("html".into())),

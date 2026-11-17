@@ -77,6 +77,6 @@ pub enum Item {
 
 // <Program> ::= (<Decl> | <Page>)*
 #[derive(Debug, Clone, PartialEq)]
-pub struct AST {
+pub struct Ast {
     pub items: Vec<Item>,
 }
