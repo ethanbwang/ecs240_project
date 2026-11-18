@@ -2,7 +2,7 @@
 
 Code: [`src/parser.rs`](../src/parser.rs).
 
-The parser turns a source file into its AST representation. The pipeline is as follows:
+The parser turns source code into its AST representation. The pipeline is as follows:
 ```
 source code --> lexer --> parser --> AST
 ```
@@ -12,6 +12,7 @@ source code --> lexer --> parser --> AST
 ## Usage
 
 ```rust
+// The `parse_program` helper function runs the entire pipeline
 use ecs240_project::parser::parse_program;
 
 fn main() {
