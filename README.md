@@ -17,9 +17,9 @@ violations, and a static analyzer checks all possible flows without running
 the program.
 
 ```
-source code --parser--> AST --+--> interpreter --> queries, responses, violations
-                              |
-                              +--> analyzer -----> warnings
+source code --> lexer --> parser --> AST --+--> interpreter --> queries, responses, violations
+                                           |
+                                           +--> analyzer -----> warnings
 ```
 
 ---
@@ -29,7 +29,7 @@ source code --parser--> AST --+--> interpreter --> queries, responses, violation
 | | |
 |---|---|
 | [Interpreter](docs/interpreter.md) | running programs, events, built-in functions, demo |
-| AST and parser | *to be added by Ethan* |
+| [AST and parser](docs/parser.md)| parses programs into their AST representation |
 | Analyzer | *to be added by Wilson* |
 | Command line | *to be added by Noah* |
 
@@ -40,7 +40,7 @@ source code --parser--> AST --+--> interpreter --> queries, responses, violation
 | Part | Code | Status |
 |---|---|---|
 | AST | `src/ast.rs` | done |
-| Parser | | not in the repo yet |
+| Parser | `src/parser.rs` | done |
 | Interpreter | `src/interp.rs` | done |
 | Analyzer | | not in the repo yet |
 | Command line | `src/main.rs` | not in the repo yet |

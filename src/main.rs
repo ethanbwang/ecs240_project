@@ -1,6 +1,4 @@
-mod ast;
-mod lexer;
-mod parser;
+use ecs240_project::{lexer, parser};
 
 use lexer::Prog;
 use parser::Parser;
