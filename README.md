@@ -31,7 +31,7 @@ source code --> lexer --> parser --> AST --+--> interpreter --> queries, respons
 | [Interpreter](docs/interpreter.md) | running programs, events, built-in functions, demo |
 | [AST and parser](docs/parser.md)| parses source code into their AST representation |
 | Analyzer | *to be added by Wilson* |
-| Command line | *to be added by Noah* |
+| [Command line](docs/cli.md) | running source files, validating security rules, and displaying interpreter output |
 
 ---
 
@@ -43,8 +43,9 @@ source code --> lexer --> parser --> AST --+--> interpreter --> queries, respons
 | Lexer | `src/lexer.rs` | done |
 | Parser | `src/parser.rs` | done |
 | Interpreter | `src/interp.rs` | done |
+| Security rules | `src/rules.rs` | initial implementation done |
 | Analyzer | | not in the repo yet |
-| Command line | `src/main.rs` | not in the repo yet |
+| Command line | `src/main.rs` | basic implementation done |
 
 ---
 
