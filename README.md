@@ -29,7 +29,7 @@ source code --> lexer --> parser --> AST --+--> interpreter --> queries, respons
 | | |
 |---|---|
 | [Interpreter](docs/interpreter.md) | running programs, events, built-in functions, demo |
-| [AST and parser](docs/parser.md)| parses programs into their AST representation |
+| [AST and parser](docs/parser.md)| parses source code into their AST representation |
 | Analyzer | *to be added by Wilson* |
 | Command line | *to be added by Noah* |
 
@@ -40,6 +40,7 @@ source code --> lexer --> parser --> AST --+--> interpreter --> queries, respons
 | Part | Code | Status |
 |---|---|---|
 | AST | `src/ast.rs` | done |
+| Lexer | `src/lexer.rs` | done |
 | Parser | `src/parser.rs` | done |
 | Interpreter | `src/interp.rs` | done |
 | Analyzer | | not in the repo yet |
