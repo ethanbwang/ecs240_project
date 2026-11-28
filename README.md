@@ -13,13 +13,11 @@ scripting (XSS). We design a small language for website request handlers, in
 which the program declares where untrusted input enters (sources), which
 operations need protection (sinks) and which operations provide it
 (sanitizers). An interpreter runs programs on sample requests and reports
-violations, and a static analyzer checks all possible flows without running
+violations. A planned static analyzer will check possible flows without running
 the program.
 
 ```
-source code --> lexer --> parser --> AST --+--> interpreter --> queries, responses, violations
-                                           |
-                                           +--> analyzer -----> warnings
+source code --> lexer --> parser --> AST --> interpreter --> queries, responses, violations
 ```
 
 ---
@@ -31,7 +29,7 @@ source code --> lexer --> parser --> AST --+--> interpreter --> queries, respons
 | [Interpreter](docs/interpreter.md) | running programs, events, built-in functions, demo |
 | [AST and parser](docs/parser.md)| parses source code into their AST representation |
 | Analyzer | *to be added by Wilson* |
-| [Command line](docs/cli.md) | running source files, validating security rules, and displaying interpreter output |
+| [Command line](docs/cli.md) | running source files, declaration errors, and interpreter output |
 
 ---
 
@@ -43,7 +41,7 @@ source code --> lexer --> parser --> AST --+--> interpreter --> queries, respons
 | Lexer | `src/lexer.rs` | done |
 | Parser | `src/parser.rs` | done |
 | Interpreter | `src/interp.rs` | done |
-| Security rules | `src/rules.rs` | initial implementation done |
+| Security rules | `src/rules.rs` | shared by the interpreter and available to the future analyzer |
 | Analyzer | | not in the repo yet |
 | Command line | `src/main.rs` | basic implementation done |
 
@@ -65,7 +63,16 @@ cargo build
 cargo test
 ```
 
-### 3. Run the interpreter demo
+### 3. Run the proposal program
+
+```bash
+cargo run -- tests/proposal_program.txt
+```
+
+The interpreter validates the security declarations during setup. The command
+line runs one request with no parameters for each declared page.
+
+### 4. Run the interpreter demo
 
 ```bash
 cargo run --example interp_demo

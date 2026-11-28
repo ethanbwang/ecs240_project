@@ -1,6 +1,67 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Ast, Decl, Item};
+
+/// What a declaration says a function is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Source,
+    Sink,
+    Sanitizer,
+}
+
+/// The built-in functions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Builtin {
+    Input,
+    SanitizeSql,
+    EscapeHtml,
+    ExecuteSql,
+    RenderHtml,
+}
+
+impl Builtin {
+    pub(crate) fn from_name(name: &str) -> Option<Builtin> {
+        match name {
+            "input" => Some(Builtin::Input),
+            "sanitize_sql" => Some(Builtin::SanitizeSql),
+            "escape_html" => Some(Builtin::EscapeHtml),
+            "execute_sql" => Some(Builtin::ExecuteSql),
+            "render_html" => Some(Builtin::RenderHtml),
+            _ => None,
+        }
+    }
+
+    fn role(self) -> Role {
+        match self {
+            Builtin::Input => Role::Source,
+            Builtin::SanitizeSql | Builtin::EscapeHtml => Role::Sanitizer,
+            Builtin::ExecuteSql | Builtin::RenderHtml => Role::Sink,
+        }
+    }
+}
+
+/// Borrows the common fields of a security declaration.
+fn rule_fields(item: &Item) -> Option<(Role, &str, &str, &[String])> {
+    match item {
+        Item::Decl(Decl::Source {
+            name,
+            param,
+            taints,
+        }) => Some((Role::Source, name, param, taints)),
+        Item::Decl(Decl::Sink {
+            name,
+            param,
+            checks,
+        }) => Some((Role::Sink, name, param, checks)),
+        Item::Decl(Decl::Sanitizer {
+            name,
+            param,
+            removes,
+        }) => Some((Role::Sanitizer, name, param, removes)),
+        _ => None,
+    }
+}
 
 /// Describes a function that introduces taint labels.
 #[derive(Debug, Clone)]
@@ -33,55 +94,39 @@ pub struct SecurityRules {
 
 impl SecurityRules {
     /// Collects security rules from the program's declarations.
+    ///
+    /// Use [Self::try_from_ast] to check the declarations before collecting.
     pub fn from_ast(ast: &Ast) -> Self {
         let mut rules = SecurityRules::default();
 
-        for item in &ast.items {
-            if let Item::Decl(decl) = item {
-                match decl {
-                    Decl::Source {
-                        name,
-                        param,
-                        taints,
-                    } => {
-                        rules.sources.insert(
-                            name.clone(),
-                            SourceRule {
-                                param: param.clone(),
-                                taints: taints.clone(),
-                            },
-                        );
-                    }
-
-                    Decl::Sink {
-                        name,
-                        param,
-                        checks,
-                    } => {
-                        rules.sinks.insert(
-                            name.clone(),
-                            SinkRule {
-                                param: param.clone(),
-                                checks: checks.clone(),
-                            },
-                        );
-                    }
-
-                    Decl::Sanitizer {
-                        name,
-                        param,
-                        removes,
-                    } => {
-                        rules.sanitizers.insert(
-                            name.clone(),
-                            SanitizerRule {
-                                param: param.clone(),
-                                removes: removes.clone(),
-                            },
-                        );
-                    }
-
-                    _ => {}
+        for (role, name, param, kinds) in ast.items.iter().filter_map(rule_fields) {
+            match role {
+                Role::Source => {
+                    rules.sources.insert(
+                        name.to_string(),
+                        SourceRule {
+                            param: param.to_string(),
+                            taints: kinds.to_vec(),
+                        },
+                    );
+                }
+                Role::Sink => {
+                    rules.sinks.insert(
+                        name.to_string(),
+                        SinkRule {
+                            param: param.to_string(),
+                            checks: kinds.to_vec(),
+                        },
+                    );
+                }
+                Role::Sanitizer => {
+                    rules.sanitizers.insert(
+                        name.to_string(),
+                        SanitizerRule {
+                            param: param.to_string(),
+                            removes: kinds.to_vec(),
+                        },
+                    );
                 }
             }
         }
@@ -89,75 +134,44 @@ impl SecurityRules {
         rules
     }
 
-    /// Checks that security declarations use valid built-ins,
-    /// have the correct role, are not duplicated, and reference declared kinds.
-    pub fn validate(&self, ast: &Ast) -> Result<(), String> {
-        let mut declared_kinds = std::collections::HashSet::new();
-        let mut seen_rules = std::collections::HashSet::new();
+    /// Checks and collects the program's security declarations.
+    pub fn try_from_ast(ast: &Ast) -> Result<Self, String> {
+        Self::validate(ast)?;
+        Ok(Self::from_ast(ast))
+    }
+
+    /// Checks security declarations before collecting rules for analysis.
+    pub fn validate(ast: &Ast) -> Result<(), String> {
+        let mut declared_kinds = HashSet::new();
+        let mut rules = HashMap::new();
 
         for item in &ast.items {
             if let Item::Decl(Decl::Kind(name)) = item {
-                declared_kinds.insert(name.as_str());
+                declared_kinds.insert(name);
             }
-        }
-
-        for item in &ast.items {
-            let Item::Decl(decl) = item else {
+            let Some((role, name, _, kinds)) = rule_fields(item) else {
                 continue;
             };
-
-            let (name, role) = match decl {
-                Decl::Source { name, .. } => (name, "source"),
-                Decl::Sink { name, .. } => (name, "sink"),
-                Decl::Sanitizer { name, .. } => (name, "sanitizer"),
-                _ => continue,
-            };
-
-            if !seen_rules.insert(name.as_str()) {
+            let builtin = Builtin::from_name(name)
+                .ok_or_else(|| format!("`{name}` has no built-in implementation"))?;
+            let expected_role = builtin.role();
+            if role != expected_role {
+                return Err(format!("`{name}` is a {expected_role:?}, not a {role:?}"));
+            }
+            if rules.insert(name, kinds).is_some() {
                 return Err(format!("`{name}` is declared twice"));
             }
-
-            let expected_role = match name.as_str() {
-                "input" => "source",
-                "execute_sql" | "render_html" => "sink",
-                "sanitize_sql" | "escape_html" => "sanitizer",
-                _ => {
-                    return Err(format!("`{name}` has no built-in implementation"));
-                }
-            };
-
-            if role != expected_role {
-                return Err(format!("`{name}` is a {expected_role}, not a {role}"));
-            }
         }
 
-        for (name, rule) in &self.sources {
-            for kind in &rule.taints {
-                if !declared_kinds.contains(kind.as_str()) {
-                    return Err(format!(
-                        "`{name}` uses `{kind}`, which is not a declared kind"
-                    ));
-                }
-            }
-        }
-
-        for (name, rule) in &self.sinks {
-            for kind in &rule.checks {
-                if !declared_kinds.contains(kind.as_str()) {
-                    return Err(format!(
-                        "`{name}` uses `{kind}`, which is not a declared kind"
-                    ));
-                }
-            }
-        }
-
-        for (name, rule) in &self.sanitizers {
-            for kind in &rule.removes {
-                if !declared_kinds.contains(kind.as_str()) {
-                    return Err(format!(
-                        "`{name}` uses `{kind}`, which is not a declared kind"
-                    ));
-                }
+        for (name, kinds) in rules {
+            if let Some(kind) = kinds
+                .iter()
+                .filter(|kind| !declared_kinds.contains(kind))
+                .min()
+            {
+                return Err(format!(
+                    "`{name}` uses `{kind}`, which is not a declared kind"
+                ));
             }
         }
 
@@ -215,9 +229,7 @@ mod tests {
             })],
         };
 
-        let rules = SecurityRules::from_ast(&ast);
-
-        assert!(rules.validate(&ast).is_err());
+        assert!(SecurityRules::validate(&ast).is_err());
     }
 
     #[test]
@@ -230,9 +242,7 @@ mod tests {
             })],
         };
 
-        let rules = SecurityRules::from_ast(&ast);
-
-        assert!(rules.validate(&ast).is_err());
+        assert!(SecurityRules::validate(&ast).is_err());
     }
 
     #[test]
@@ -252,8 +262,38 @@ mod tests {
             ],
         };
 
-        let rules = SecurityRules::from_ast(&ast);
+        assert!(SecurityRules::validate(&ast).is_err());
+    }
 
-        assert!(rules.validate(&ast).is_err());
+    #[test]
+    fn checks_rule_roles_before_duplicates_and_kinds() {
+        let mut ast = Ast {
+            items: vec![
+                Item::Decl(Decl::Source {
+                    name: "input".to_string(),
+                    param: "value".to_string(),
+                    taints: vec!["sql".to_string(), "html".to_string()],
+                }),
+                Item::Decl(Decl::Sink {
+                    name: "input".to_string(),
+                    param: "value".to_string(),
+                    checks: vec![],
+                }),
+            ],
+        };
+
+        assert_eq!(
+            SecurityRules::try_from_ast(&ast).unwrap_err(),
+            "`input` is a Source, not a Sink"
+        );
+        ast.items.pop();
+        assert_eq!(
+            SecurityRules::try_from_ast(&ast).unwrap_err(),
+            "`input` uses `html`, which is not a declared kind"
+        );
+        ast.items.push(Item::Decl(Decl::Kind("html".to_string())));
+        ast.items.push(Item::Decl(Decl::Kind("sql".to_string())));
+        let rules = SecurityRules::try_from_ast(&ast).unwrap();
+        assert_eq!(rules.sources["input"].taints, ["sql", "html"]);
     }
 }

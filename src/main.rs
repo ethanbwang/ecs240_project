@@ -1,8 +1,7 @@
-use std::collections::BTreeMap;
-
 use ecs240_project::{
+    ast::Item,
     interp::{Event, Interpreter, Request},
-    lexer, parser, rules,
+    lexer, parser,
 };
 
 use lexer::Prog;
@@ -41,31 +40,20 @@ fn main() {
         }
     };
 
-    // Collect and validate security rules
-    let security_rules = rules::SecurityRules::from_ast(&ast);
-
-    if let Err(e) = security_rules.validate(&ast) {
-        eprintln!("Security rule error: {e}");
-        std::process::exit(1);
-    }
-
     // Create one empty request for each page.
     let requests: Vec<Request> = ast
         .items
         .iter()
         .filter_map(|item| {
-            if let ecs240_project::ast::Item::Page(page) = item {
-                Some(Request {
-                    page: page.name.clone(),
-                    params: BTreeMap::new(),
-                })
+            if let Item::Page(page) = item {
+                Some(Request::new(&page.name, &[]))
             } else {
                 None
             }
         })
         .collect();
 
-    // Run the interpreter.
+    // Check declarations and initialize the interpreter.
     let mut interpreter = match Interpreter::new(ast) {
         Ok(interpreter) => interpreter,
         Err(e) => {

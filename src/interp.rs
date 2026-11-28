@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use crate::ast::{Ast, Decl, Expr, Item, Literal, Op, Page, Stmt};
+use crate::rules::{Builtin, SecurityRules};
 
 /// A set of taint labels, such as `{html, sql}`.
 pub type Labels = BTreeSet<String>;
@@ -105,45 +106,6 @@ pub enum Event {
     Error { page: String, message: String },
 }
 
-/// What a declaration says a function is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
-    Source,
-    Sink,
-    Sanitizer,
-}
-
-/// The built-in functions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Builtin {
-    Input,
-    SanitizeSql,
-    EscapeHtml,
-    ExecuteSql,
-    RenderHtml,
-}
-
-impl Builtin {
-    fn from_name(name: &str) -> Option<Builtin> {
-        match name {
-            "input" => Some(Builtin::Input),
-            "sanitize_sql" => Some(Builtin::SanitizeSql),
-            "escape_html" => Some(Builtin::EscapeHtml),
-            "execute_sql" => Some(Builtin::ExecuteSql),
-            "render_html" => Some(Builtin::RenderHtml),
-            _ => None,
-        }
-    }
-
-    fn role(self) -> Role {
-        match self {
-            Builtin::Input => Role::Source,
-            Builtin::SanitizeSql | Builtin::EscapeHtml => Role::Sanitizer,
-            Builtin::ExecuteSql | Builtin::RenderHtml => Role::Sink,
-        }
-    }
-}
-
 /// The interpreter. Like `BFInterpreter` in HW1, it holds all the state.
 #[derive(Debug)]
 pub struct Interpreter {
@@ -165,37 +127,32 @@ pub struct Interpreter {
 impl Interpreter {
     /// Checks the declarations and sets up the store variables.
     pub fn new(program: Ast) -> Result<Self, String> {
-        let mut declared_kinds = Labels::new();
-        let mut rules = HashMap::new();
+        let SecurityRules {
+            sources,
+            sinks,
+            sanitizers,
+        } = SecurityRules::try_from_ast(&program)?;
+        let rules = sources
+            .into_iter()
+            .map(|(name, rule)| (name, rule.taints))
+            .chain(sinks.into_iter().map(|(name, rule)| (name, rule.checks)))
+            .chain(
+                sanitizers
+                    .into_iter()
+                    .map(|(name, rule)| (name, rule.removes)),
+            )
+            .map(|(name, kinds)| (name, kinds.into_iter().collect()))
+            .collect();
+
         let mut stores = HashMap::new();
         let mut pages = Vec::new();
         for item in program.items {
             match item {
                 Item::Page(page) => pages.push(page),
-                Item::Decl(Decl::Kind(name)) => {
-                    declared_kinds.insert(name);
-                }
                 Item::Decl(Decl::Store(name, init)) => {
                     stores.insert(name, Value::clean(literal_data(&init)));
                 }
-                Item::Decl(Decl::Source { name, taints, .. }) => {
-                    add_rule(&mut rules, &name, Role::Source, &taints)?;
-                }
-                Item::Decl(Decl::Sink { name, checks, .. }) => {
-                    add_rule(&mut rules, &name, Role::Sink, &checks)?;
-                }
-                Item::Decl(Decl::Sanitizer { name, removes, .. }) => {
-                    add_rule(&mut rules, &name, Role::Sanitizer, &removes)?;
-                }
-            }
-        }
-        for (name, kinds) in &rules {
-            for kind in kinds {
-                if !declared_kinds.contains(kind) {
-                    return Err(format!(
-                        "`{name}` uses `{kind}`, which is not a declared kind"
-                    ));
-                }
+                Item::Decl(_) => {}
             }
         }
         Ok(Interpreter {
@@ -352,31 +309,6 @@ impl Interpreter {
             }
         }
     }
-}
-
-/// Records the labels of a declared source, sink or sanitizer, after checking
-/// that it is a built-in function with that role.
-fn add_rule(
-    rules: &mut HashMap<String, Labels>,
-    name: &str,
-    role: Role,
-    kinds: &[String],
-) -> Result<(), String> {
-    match Builtin::from_name(name) {
-        Some(builtin) if builtin.role() == role => {}
-        Some(builtin) => {
-            return Err(format!(
-                "`{name}` is a {:?}, not a {role:?}",
-                builtin.role()
-            ));
-        }
-        None => return Err(format!("`{name}` has no built-in implementation")),
-    }
-    if rules.contains_key(name) {
-        return Err(format!("`{name}` is declared twice"));
-    }
-    rules.insert(name.to_string(), kinds.iter().cloned().collect());
-    Ok(())
 }
 
 fn literal_data(lit: &Literal) -> Data {
