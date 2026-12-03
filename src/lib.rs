@@ -2,6 +2,7 @@
 
 pub mod analyzer;
 pub mod ast;
+pub mod cfg_pdf;
 pub mod interp;
 pub mod lexer;
 pub mod parser;

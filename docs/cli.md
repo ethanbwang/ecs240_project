@@ -28,6 +28,17 @@ Run a program by providing its source file:
 cargo run -- path/to/file
 ```
 
+To generate a control-flow PDF for debugging, install Graphviz (`dot`) and run:
+
+```bash
+cargo run -- --debug-cfg path/to/file
+```
+
+This writes `debug/<filename>_<source-path-id>_cfg.pdf`, with a graph for each
+page. The source-path ID keeps files with the same name distinct. Running the
+flag again for the same source file replaces its PDF. The `debug/` directory is
+ignored by Git. The flag also runs the interpreter as usual.
+
 For example:
 
 ```bash

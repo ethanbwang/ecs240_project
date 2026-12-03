@@ -1,0 +1,32 @@
+kind sql;
+kind html;
+store saved = "";
+source input(field) taints sql, html;
+sink execute_sql(query) checks sql;
+sink render_html(text) checks html;
+sanitizer sanitize_sql(text) removes sql;
+sanitizer escape_html(text) removes html;
+
+page search {
+    name = input("name");
+    i = 0;
+    while (i < 3) {
+        if (i == 1) {
+            query_name = sanitize_sql(name);
+        } else {
+            query_name = name;
+        }
+        execute_sql("SELECT '" + query_name + "'");
+        i = i + 1;
+    }
+    if (name == "") {
+        render_html("<p>Empty search</p>");
+    } else {
+        render_html("<p>" + escape_html(name) + "</p>");
+    }
+    saved = name;
+}
+
+page show {
+    render_html(saved);
+}
