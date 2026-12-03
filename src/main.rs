@@ -74,7 +74,7 @@ fn main() {
             }
         };
         let output = debug_pdf_path(path);
-        if let Err(error) = cfg_pdf::write_analysis_pdf(&analysis, &output) {
+        if let Err(error) = cfg_pdf::write_analysis_pdf(&analysis, path, &output) {
             eprintln!("cannot generate analysis PDF: {error}");
             std::process::exit(1);
         }
@@ -111,9 +111,15 @@ fn main() {
             Event::Print(value) => println!("Print: {value}"),
             Event::Sql(query) => println!("SQL: {query}"),
             Event::Html(html) => println!("HTML: {html}"),
-            Event::Violation { page, sink, kinds } => {
+            Event::Violation {
+                page,
+                sink,
+                kinds,
+                line,
+            } => {
+                let location = line.map_or_else(|| path.clone(), |line| format!("{path}:{line}"));
                 println!(
-                    "VIOLATION: {page} -> {sink}: input lacked protection for {}",
+                    "VIOLATION: {location}: {page} -> {sink}: input lacked protection for {}",
                     kinds.join(", ")
                 );
             }

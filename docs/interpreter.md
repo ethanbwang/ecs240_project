@@ -20,7 +20,7 @@ when a value reaches a sink that checks one of its labels.
 | Checking the declarations (unknown functions, wrong roles, undeclared kinds) | done |
 | Reading real source code | waiting for the parser |
 | Running from the command line | waiting for the command line |
-| Line numbers in violations | not possible yet: the AST has no positions |
+| Statement line numbers in violations from parsed source | done |
 
 ---
 
@@ -47,7 +47,7 @@ for event in &interpreter.events {
 | `Print(text)` | output of `print(e);` |
 | `Sql(query)` | a simulated database query (`execute_sql`) |
 | `Html(text)` | a simulated HTML response (`render_html`) |
-| `Violation { page, sink, kinds }` | a sink got a value that still has the labels `kinds` |
+| `Violation { page, sink, kinds, line }` | a sink got a value that still has the labels `kinds`; `line` is the statement line when parsed from source |
 | `Error { page, message }` | the request stopped because of an error |
 
 Store variables live in the `Interpreter`, so they keep their values across
@@ -69,9 +69,9 @@ a `show` page that displays it. It runs the requests `search name=O'Brien`,
 ```
 Sql("SELECT * FROM users WHERE name='O''Brien'")
 Html("<p>O'Brien</p>")
-Violation { page: "search", sink: "render_html", kinds: ["html"] }
+Violation { page: "search", sink: "render_html", kinds: ["html"], line: None }
 Html("<b>hi</b>")
-Violation { page: "show", sink: "render_html", kinds: ["html"] }
+Violation { page: "show", sink: "render_html", kinds: ["html"], line: None }
 ```
 
 The query is safe, since `sanitize_sql` really escapes the quote and removes

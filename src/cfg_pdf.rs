@@ -9,8 +9,12 @@ use std::process::{Command, Stdio};
 use crate::analyzer::{AnalyzedPage, GraphNode, LabelState, Labels, ProgramAnalysis};
 use crate::ast::{Expr, Literal, Op};
 
-pub fn write_analysis_pdf(analysis: &ProgramAnalysis, path: &Path) -> io::Result<()> {
-    let dot = program_dot(analysis);
+pub fn write_analysis_pdf(
+    analysis: &ProgramAnalysis,
+    source_file: &str,
+    path: &Path,
+) -> io::Result<()> {
+    let dot = program_dot(analysis, source_file);
     let mut child = Command::new("dot")
         .args(["-Tpdf"])
         .stdin(Stdio::piped())
@@ -43,7 +47,7 @@ pub fn write_analysis_pdf(analysis: &ProgramAnalysis, path: &Path) -> io::Result
     Ok(())
 }
 
-fn program_dot(analysis: &ProgramAnalysis) -> String {
+fn program_dot(analysis: &ProgramAnalysis, source_file: &str) -> String {
     let mut dot = String::from(
         "digraph cfg {\n  graph [fontname=Helvetica, rankdir=TB, labelloc=t, fontsize=18];\n  node [fontname=Helvetica, fontsize=10, shape=box, style=rounded];\n  edge [fontname=Helvetica];\n",
     );
@@ -53,7 +57,7 @@ fn program_dot(analysis: &ProgramAnalysis) -> String {
         format_labels(&analysis.store_labels)
     };
     let legend = format!(
-        "Static taint analysis | Red nodes: possible unsafe sinks | Only nonempty labels shown\nPossible store labels across requests: {stores}"
+        "Static taint analysis: {source_file}\nRed nodes: possible unsafe sinks | Only nonempty labels shown\nPossible store labels across requests: {stores}"
     );
     let _ = writeln!(dot, "  label=\"{}\";", escape(&legend));
     let mut previous_page = None;
@@ -111,7 +115,10 @@ fn program_dot(analysis: &ProgramAnalysis) -> String {
 }
 
 fn node_detail(page: &AnalyzedPage, index: usize, node: &GraphNode) -> String {
-    let mut detail = format!("#{index}  {}", node_label(node));
+    let location = page.flow.graph.lines[index]
+        .map(|line| format!("line {line}  "))
+        .unwrap_or_default();
+    let mut detail = format!("#{index}  {location}{}", node_label(node));
     if !matches!(node, GraphNode::End)
         && let Some(before) = &page.flow.before[index]
     {
@@ -210,7 +217,7 @@ mod tests {
         )
         .unwrap();
         let analysis = analyze_program(&program).unwrap();
-        let dot = program_dot(&analysis);
+        let dot = program_dot(&analysis, "example.txt");
         assert!(dot.contains("label=\"true\""));
         assert!(dot.contains("label=\"false\""));
         assert!(dot.contains("branch (true)"));
@@ -221,7 +228,7 @@ mod tests {
     fn dot_marks_warning_and_cross_request_store_labels() {
         let program = parse_program(include_str!("../examples/cfg_demo.txt")).unwrap();
         let analysis = analyze_program(&program).unwrap();
-        let dot = program_dot(&analysis);
+        let dot = program_dot(&analysis, "examples/cfg_demo.txt");
         assert!(dot.contains("WARNING: render_html: input may lack protection for html"));
         assert!(dot.contains("store saved={html, sql}"));
         assert!(dot.contains("fillcolor=\"#fff0ed\""));

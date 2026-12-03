@@ -2,7 +2,7 @@
 
 Code: [`src/main.rs`](../src/main.rs).
 
-The command-line interface reads a source file, parses it, validates its security declarations, and runs the interpreter. It displays the queries, HTML responses, security violations, and errors generated during execution.
+The command-line interface reads a source file, parses it, validates its security declarations, and runs the interpreter. It displays the queries, HTML responses, security violations, and errors generated during execution. Violations include the source file and statement line.
 
 ---
 
@@ -37,7 +37,8 @@ cargo run -- --debug-cfg path/to/file
 This analyzes all pages and persistent stores before writing
 `debug/<filename>_<source-path-id>_cfg.pdf`. The PDF shows each page's control
 flow, possible labels before and after each statement, and highlighted static
-warnings. It also summarizes labels that may persist across requests. The
+warnings with statement lines. It also names the source file and summarizes
+labels that may persist across requests. The
 source-path ID keeps files with the same name distinct. Running the flag again
 for the same source file replaces its PDF; if analysis or rendering fails, the
 previous PDF is preserved. The `debug/` directory is ignored by Git. The flag
@@ -79,7 +80,7 @@ For example, running the proposal program produces:
 ```text
 SQL: SELECT * FROM users WHERE name=''
 HTML: <p></p>
-VIOLATION: search -> render_html: input lacked protection for html
+VIOLATION: tests/proposal_program.txt:11: search -> render_html: input lacked protection for html
 ```
 
 The warning occurs because the input reaches `render_html` while still carrying the `html` label.

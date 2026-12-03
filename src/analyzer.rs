@@ -132,8 +132,9 @@ fn expression_labels(expr: &Expr, state: &LabelState, rules: &SecurityRules) -> 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Warning {
     pub page: String,
-    /// Identifies the sink statement until the AST carries source positions.
+    /// Identifies the sink statement within the page's graph.
     pub node: usize,
+    pub line: Option<usize>,
     pub sink: String,
     pub kinds: Labels,
 }
@@ -271,6 +272,7 @@ fn analyze_flow(
             .map(|((node, sink), kinds)| Warning {
                 page: page.name.clone(),
                 node,
+                line: flow.graph.lines[node],
                 sink,
                 kinds,
             })
@@ -334,6 +336,7 @@ impl GraphNode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ControlFlowGraph {
     pub nodes: Vec<GraphNode>,
+    pub lines: Vec<Option<usize>>,
     pub entry: usize,
 }
 
@@ -341,6 +344,7 @@ impl ControlFlowGraph {
     pub fn from_page(page: &Page) -> Self {
         let mut graph = Self {
             nodes: vec![GraphNode::End],
+            lines: vec![None],
             entry: 0,
         };
         graph.entry = graph.add_block(&page.body, 0);
@@ -354,8 +358,14 @@ impl ControlFlowGraph {
     }
 
     fn add_stmt(&mut self, stmt: &Stmt, next: usize) -> usize {
+        let (stmt, line) = match stmt {
+            Stmt::Located { line, stmt } => (stmt.as_ref(), Some(*line)),
+            _ => (stmt, None),
+        };
         let index = self.nodes.len();
+        self.lines.push(line);
         match stmt {
+            Stmt::Located { .. } => unreachable!(),
             Stmt::Assign(name, expr) => {
                 self.nodes
                     .push(GraphNode::Assign(name.clone(), expr.clone(), next));
@@ -407,7 +417,7 @@ mod tests {
             Request::new("show", &[]),
         ]);
         assert!(interpreter.events.iter().any(|event| matches!(event,
-            Event::Violation { page, sink, kinds }
+            Event::Violation { page, sink, kinds, .. }
                 if page == "show" && sink == "render_html" && kinds == &["html"]
         )));
     }
@@ -470,6 +480,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn observed_violations_have_static_warnings() {
+        let cases = [
+            (
+                include_str!("../tests/proposal_program.txt"),
+                vec![Request::new("search", &[("name", "O'Brien")])],
+            ),
+            (
+                include_str!("../examples/cfg_demo.txt"),
+                vec![
+                    Request::new("search", &[("name", "O'Brien")]),
+                    Request::new("show", &[]),
+                    Request::new("search", &[("name", "")]),
+                    Request::new("show", &[]),
+                ],
+            ),
+        ];
+
+        for (source, requests) in cases {
+            let program = parse_program(source).unwrap();
+            let static_result = analyze_program(&program).unwrap();
+            let mut interpreter = Interpreter::new(program).unwrap();
+            interpreter.run(&requests);
+
+            let mut observed = 0;
+            for event in &interpreter.events {
+                if let Event::Violation {
+                    page, sink, kinds, ..
+                } = event
+                {
+                    observed += 1;
+                    let covered = static_result.pages.iter().any(|result| {
+                        result.analysis.warnings.iter().any(|warning| {
+                            &warning.page == page
+                                && &warning.sink == sink
+                                && kinds.iter().all(|kind| warning.kinds.contains(kind))
+                        })
+                    });
+                    assert!(covered, "missing static warning for {event:?}");
+                }
+            }
+            assert!(observed > 0);
+        }
+    }
+
     fn analyze(source: &str) -> PageAnalysis {
         let program = parse_program(source).unwrap();
         let rules = SecurityRules::try_from_ast(&program).unwrap();
@@ -502,14 +557,42 @@ mod tests {
         assert_eq!(result.warnings[0].page, "search");
         assert_eq!(result.warnings[0].sink, "render_html");
         assert_eq!(result.warnings[0].kinds, Labels::from(["html".into()]));
+        assert_eq!(result.warnings[0].line, Some(11));
 
         let program = parse_program(source).unwrap();
         let mut interpreter = Interpreter::new(program).unwrap();
         interpreter.run(&[Request::new("search", &[("name", "O'Brien")])]);
         assert!(interpreter.events.iter().any(|event| matches!(event,
-            Event::Violation { page, sink, kinds }
+            Event::Violation { page, sink, kinds, .. }
                 if page == "search" && sink == "render_html" && kinds == &["html"]
         )));
+    }
+
+    #[test]
+    fn nested_control_flow_preserves_sink_statement_lines() {
+        let source = "kind html;\nsource input(x) taints html;\nsink render_html(x) checks html;\npage p {\n    x = input(\"x\");\n    i = 0;\n    while (i < 2) {\n        if (i == 1) {\n            render_html(x);\n        }\n        i = i + 1;\n    }\n    render_html(x);\n}";
+        let program = parse_program(source).unwrap();
+        let result = analyze_program(&program).unwrap();
+        let mut static_lines: Vec<_> = result.pages[0]
+            .analysis
+            .warnings
+            .iter()
+            .map(|warning| warning.line)
+            .collect();
+        static_lines.sort();
+        assert_eq!(static_lines, [Some(9), Some(13)]);
+
+        let mut interpreter = Interpreter::new(program).unwrap();
+        interpreter.run(&[Request::new("p", &[("x", "<b>")])]);
+        let runtime_lines: Vec<_> = interpreter
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Violation { line, .. } => *line,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runtime_lines, [9, 13]);
     }
 
     #[test]

@@ -18,6 +18,7 @@ without running the program.
 
 ```
 source code --> lexer --> parser --> AST --> interpreter --> queries, responses, violations
+                                  \--> analyzer ----> possible warnings and debug PDF
 ```
 
 ---
@@ -41,8 +42,8 @@ source code --> lexer --> parser --> AST --> interpreter --> queries, responses,
 | Lexer | `src/lexer.rs` | done |
 | Parser | `src/parser.rs` | done |
 | Interpreter | `src/interp.rs` | done |
-| Security rules | `src/rules.rs` | shared by the interpreter and available to the future analyzer |
-| Analyzer | `src/analyzer.rs` | single-handler and cross-request label analysis done; CLI and PDF integration pending |
+| Security rules | `src/rules.rs` | shared by the interpreter and analyzer |
+| Analyzer | `src/analyzer.rs` | single-handler and cross-request label analysis done; debug PDF integrated |
 | Command line | `src/main.rs` | basic implementation done |
 
 ---
@@ -62,6 +63,11 @@ cargo build
 ```bash
 cargo test
 ```
+
+The analyzer tests cover protected and unsafe uses, branches, loops, and values
+saved across requests. They also compare selected interpreter violations with
+static warnings. The soundness argument for all valid programs belongs in the
+final report; tests alone cannot establish it.
 
 ### 3. Run the proposal program
 
@@ -99,8 +105,8 @@ cargo run -- --debug-cfg examples/cfg_demo.txt
 ```
 
 The command prints the PDF path under `debug/`. Rerunning it replaces that
-program's PDF. The graph shows control flow, possible taint labels, and
-highlighted static warnings. See [Command line](docs/cli.md) for details.
+program's PDF. The graph shows control flow, possible taint labels, statement
+lines, and highlighted static warnings. See [Command line](docs/cli.md) for details.
 
 ### Before pushing
 
