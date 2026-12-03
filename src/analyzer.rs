@@ -155,6 +155,87 @@ pub trait PageAnalyzer {
     ) -> PageAnalysis;
 }
 
+#[derive(Debug, Default)]
+pub struct StaticAnalyzer;
+
+impl PageAnalyzer for StaticAnalyzer {
+    fn analyze_page(
+        &self,
+        page: &Page,
+        rules: &SecurityRules,
+        initial_stores: &StoreLabels,
+    ) -> PageAnalysis {
+        let flow = analyze_labels(page, rules, initial_stores);
+        let mut warnings = BTreeMap::<(usize, String), Labels>::new();
+        let mut store_writes = StoreLabels::new();
+
+        for (index, node) in flow.graph.nodes.iter().enumerate() {
+            let Some(before) = &flow.before[index] else {
+                continue;
+            };
+            match node {
+                GraphNode::Assign(name, expr, _) => {
+                    collect_warnings(expr, before, rules, index, &mut warnings);
+                    if initial_stores.contains_key(name) {
+                        let labels = &flow.after[index].as_ref().unwrap().stores[name];
+                        union_into(store_writes.entry(name.clone()).or_default(), labels);
+                    }
+                }
+                GraphNode::Print(expr, _)
+                | GraphNode::Expr(expr, _)
+                | GraphNode::Branch(expr, _, _) => {
+                    collect_warnings(expr, before, rules, index, &mut warnings);
+                }
+                GraphNode::End => {}
+            }
+        }
+
+        PageAnalysis {
+            warnings: warnings
+                .into_iter()
+                .map(|((node, sink), kinds)| Warning {
+                    page: page.name.clone(),
+                    node,
+                    sink,
+                    kinds,
+                })
+                .collect(),
+            store_writes,
+        }
+    }
+}
+
+fn collect_warnings(
+    expr: &Expr,
+    state: &LabelState,
+    rules: &SecurityRules,
+    node: usize,
+    warnings: &mut BTreeMap<(usize, String), Labels>,
+) {
+    match expr {
+        Expr::Call(name, arg) => {
+            collect_warnings(arg, state, rules, node, warnings);
+            if let Some(sink) = rules.sinks.get(name) {
+                let labels = expression_labels(arg, state, rules);
+                let missing: Labels = sink
+                    .checks
+                    .iter()
+                    .filter(|kind| labels.contains(*kind))
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    union_into(warnings.entry((node, name.clone())).or_default(), &missing);
+                }
+            }
+        }
+        Expr::BinOp(left, _, right) => {
+            collect_warnings(left, state, rules, node, warnings);
+            collect_warnings(right, state, rules, node, warnings);
+        }
+        Expr::Lit(_) | Expr::Var(_) => {}
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum GraphNode {
     Assign(String, Expr, usize),
@@ -234,7 +315,90 @@ impl ControlFlowGraph {
 mod tests {
     use super::*;
     use crate::ast::Literal;
+    use crate::interp::{Event, Interpreter, Request};
     use crate::parser::parse_program;
+
+    fn analyze(source: &str) -> PageAnalysis {
+        let program = parse_program(source).unwrap();
+        let rules = SecurityRules::try_from_ast(&program).unwrap();
+        let page = program
+            .items
+            .iter()
+            .find_map(|item| match item {
+                crate::ast::Item::Page(page) => Some(page),
+                _ => None,
+            })
+            .unwrap();
+        let stores = program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                crate::ast::Item::Decl(crate::ast::Decl::Store(name, _)) => {
+                    Some((name.clone(), Labels::new()))
+                }
+                _ => None,
+            })
+            .collect();
+        StaticAnalyzer.analyze_page(page, &rules, &stores)
+    }
+
+    #[test]
+    fn proposal_warns_for_html_but_not_protected_sql() {
+        let source = include_str!("../tests/proposal_program.txt");
+        let result = analyze(source);
+        assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.warnings[0].page, "search");
+        assert_eq!(result.warnings[0].sink, "render_html");
+        assert_eq!(result.warnings[0].kinds, Labels::from(["html".into()]));
+
+        let program = parse_program(source).unwrap();
+        let mut interpreter = Interpreter::new(program).unwrap();
+        interpreter.run(&[Request::new("search", &[("name", "O'Brien")])]);
+        assert!(interpreter.events.iter().any(|event| matches!(event,
+            Event::Violation { page, sink, kinds }
+                if page == "search" && sink == "render_html" && kinds == &["html"]
+        )));
+    }
+
+    #[test]
+    fn protected_html_has_no_warning() {
+        let source = "kind html; source input(x) taints html; sanitizer escape_html(x) removes html; sink render_html(x) checks html; page p { name = input(\"name\"); render_html(escape_html(name)); }";
+        assert!(analyze(source).warnings.is_empty());
+    }
+
+    #[test]
+    fn warning_after_branch_is_reported_once() {
+        let source = "kind html; source input(x) taints html; sink render_html(x) checks html; page p { if (true) { x = input(\"name\"); } else { x = \"clean\"; } render_html(x); }";
+        let result = analyze(source);
+        assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.warnings[0].sink, "render_html");
+        assert_eq!(result.warnings[0].kinds, Labels::from(["html".into()]));
+    }
+
+    #[test]
+    fn loop_warning_is_reported_once() {
+        let source = "kind html; source input(x) taints html; sink render_html(x) checks html; page p { x = input(\"name\"); while (true) { render_html(x); } }";
+        let result = analyze(source);
+        assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.warnings[0].kinds, Labels::from(["html".into()]));
+    }
+
+    #[test]
+    fn nested_sink_call_is_checked() {
+        let source = "kind html; source input(x) taints html; sink render_html(x) checks html; page p { print(render_html(input(\"name\"))); }";
+        assert_eq!(analyze(source).warnings[0].sink, "render_html");
+    }
+
+    #[test]
+    fn store_writes_include_clean_overwrites() {
+        let source = "kind html; store saved = \"\"; source input(x) taints html; page p { saved = input(\"name\"); saved = \"clean\"; }";
+        let result = analyze(source);
+        assert_eq!(result.store_writes["saved"], Labels::from(["html".into()]));
+
+        let clean = analyze("store saved = \"\"; page p { saved = \"clean\"; }");
+        assert!(clean.store_writes.contains_key("saved"));
+        assert!(clean.store_writes["saved"].is_empty());
+    }
 
     fn flow(source: &str) -> LabelFlow {
         let program = parse_program(source).unwrap();
