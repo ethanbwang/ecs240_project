@@ -1,4 +1,5 @@
 use ecs240_project::{
+    analyzer::analyze_program,
     ast::Item,
     cfg_pdf,
     interp::{Event, Interpreter, Request},
@@ -65,12 +66,19 @@ fn main() {
     };
 
     if debug_cfg {
+        let analysis = match analyze_program(&ast) {
+            Ok(analysis) => analysis,
+            Err(error) => {
+                eprintln!("Static analysis error: {error}");
+                std::process::exit(1);
+            }
+        };
         let output = debug_pdf_path(path);
-        if let Err(error) = cfg_pdf::write_program_cfg_pdf(&ast, &output) {
-            eprintln!("cannot generate control-flow PDF: {error}");
+        if let Err(error) = cfg_pdf::write_analysis_pdf(&analysis, &output) {
+            eprintln!("cannot generate analysis PDF: {error}");
             std::process::exit(1);
         }
-        println!("Control-flow PDF: {}", output.display());
+        println!("Analysis PDF: {}", output.display());
     }
 
     // Create one empty request for each page.
@@ -104,7 +112,10 @@ fn main() {
             Event::Sql(query) => println!("SQL: {query}"),
             Event::Html(html) => println!("HTML: {html}"),
             Event::Violation { page, sink, kinds } => {
-                println!("WARNING: {page} -> {sink}: {kinds:?}");
+                println!(
+                    "VIOLATION: {page} -> {sink}: input lacked protection for {}",
+                    kinds.join(", ")
+                );
             }
             Event::Error { page, message } => {
                 println!("ERROR: {page}: {message}");

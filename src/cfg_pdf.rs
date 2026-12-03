@@ -1,4 +1,4 @@
-//! Graphviz output for inspecting control-flow graphs.
+//! Graphviz output for inspecting static analysis results.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -6,11 +6,11 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::analyzer::{ControlFlowGraph, GraphNode};
-use crate::ast::{Ast, Expr, Item, Literal, Op};
+use crate::analyzer::{AnalyzedPage, GraphNode, LabelState, Labels, ProgramAnalysis};
+use crate::ast::{Expr, Literal, Op};
 
-pub fn write_program_cfg_pdf(program: &Ast, path: &Path) -> io::Result<()> {
-    let dot = program_dot(program);
+pub fn write_analysis_pdf(analysis: &ProgramAnalysis, path: &Path) -> io::Result<()> {
+    let dot = program_dot(analysis);
     let mut child = Command::new("dot")
         .args(["-Tpdf"])
         .stdin(Stdio::piped())
@@ -31,36 +31,51 @@ pub fn write_program_cfg_pdf(program: &Ast, path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, output.stdout)
+    let temporary = path.with_extension("pdf.tmp");
+    if let Err(error) = fs::write(&temporary, output.stdout) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
 }
 
-fn program_dot(program: &Ast) -> String {
+fn program_dot(analysis: &ProgramAnalysis) -> String {
     let mut dot = String::from(
-        "digraph cfg {\n  graph [fontname=Helvetica, rankdir=TB];\n  node [fontname=Helvetica, shape=box, style=rounded];\n  edge [fontname=Helvetica];\n",
+        "digraph cfg {\n  graph [fontname=Helvetica, rankdir=TB, labelloc=t, fontsize=18];\n  node [fontname=Helvetica, fontsize=10, shape=box, style=rounded];\n  edge [fontname=Helvetica];\n",
     );
+    let stores = if analysis.store_labels.is_empty() {
+        "none".to_string()
+    } else {
+        format_labels(&analysis.store_labels)
+    };
+    let legend = format!(
+        "Static taint analysis | Red nodes: possible unsafe sinks | Only nonempty labels shown\nPossible store labels across requests: {stores}"
+    );
+    let _ = writeln!(dot, "  label=\"{}\";", escape(&legend));
     let mut previous_page = None;
-    for (page_index, page) in program
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Page(page) => Some(page),
-            _ => None,
-        })
-        .enumerate()
-    {
-        let graph = ControlFlowGraph::from_page(page);
+    for (page_index, page) in analysis.pages.iter().enumerate() {
+        let graph = &page.flow.graph;
         let _ = writeln!(dot, "  subgraph cluster_{page_index} {{");
         let _ = writeln!(dot, "    label=\"page {}\";", escape(&page.name));
         for (node_index, node) in graph.nodes.iter().enumerate() {
             let shape = match node {
-                GraphNode::Branch(..) => "diamond",
                 GraphNode::End => "oval",
                 _ => "box",
             };
-            let label = format!("#{node_index}  {}", node_label(node));
+            let label = node_detail(page, node_index, node);
+            let warning = page.analysis.warnings.iter().any(|w| w.node == node_index);
+            let appearance = if warning {
+                ", style=\"rounded,filled\", fillcolor=\"#fff0ed\", color=\"#b42318\", penwidth=2"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 dot,
-                "    p{page_index}_n{node_index} [shape={shape}, label=\"{}\"];",
+                "    p{page_index}_n{node_index} [shape={shape}, label=\"{}\"{appearance}];",
                 escape(&label)
             );
         }
@@ -93,6 +108,58 @@ fn program_dot(program: &Ast) -> String {
     }
     dot.push_str("}\n");
     dot
+}
+
+fn node_detail(page: &AnalyzedPage, index: usize, node: &GraphNode) -> String {
+    let mut detail = format!("#{index}  {}", node_label(node));
+    if !matches!(node, GraphNode::End)
+        && let Some(before) = &page.flow.before[index]
+    {
+        detail.push_str(&format!("\nin: {}", state_labels(before)));
+        if let Some(after) = &page.flow.after[index] {
+            if before == after {
+                detail.push_str("\nout: unchanged");
+            } else {
+                detail.push_str(&format!("\nout: {}", state_labels(after)));
+            }
+        }
+    }
+    for warning in page.analysis.warnings.iter().filter(|w| w.node == index) {
+        detail.push_str(&format!(
+            "\nWARNING: {}: input may lack protection for {}",
+            warning.sink,
+            warning.kinds.iter().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    detail
+}
+
+fn state_labels(state: &LabelState) -> String {
+    let mut labels = state.locals.clone();
+    for (name, kinds) in &state.stores {
+        labels.insert(format!("store {name}"), kinds.clone());
+    }
+    format_labels(&labels)
+}
+
+fn format_labels(labels: &std::collections::BTreeMap<String, Labels>) -> String {
+    let values: Vec<_> = labels
+        .iter()
+        .filter(|(_, kinds)| !kinds.is_empty())
+        .map(|(name, kinds)| format!("{name}={}", format_set(kinds)))
+        .collect();
+    if values.is_empty() {
+        "none".into()
+    } else {
+        values.join(", ")
+    }
+}
+
+fn format_set(labels: &Labels) -> String {
+    format!(
+        "{{{}}}",
+        labels.iter().cloned().collect::<Vec<_>>().join(", ")
+    )
 }
 
 fn node_label(node: &GraphNode) -> String {
@@ -133,6 +200,7 @@ fn escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analyzer::analyze_program;
     use crate::parser::parse_program;
 
     #[test]
@@ -141,10 +209,21 @@ mod tests {
             "page test { if (true) { print(1); } else { print(2); } while (true) { print(3); } }",
         )
         .unwrap();
-        let dot = program_dot(&program);
+        let analysis = analyze_program(&program).unwrap();
+        let dot = program_dot(&analysis);
         assert!(dot.contains("label=\"true\""));
         assert!(dot.contains("label=\"false\""));
         assert!(dot.contains("branch (true)"));
         assert!(dot.matches("->").count() >= 7);
+    }
+
+    #[test]
+    fn dot_marks_warning_and_cross_request_store_labels() {
+        let program = parse_program(include_str!("../examples/cfg_demo.txt")).unwrap();
+        let analysis = analyze_program(&program).unwrap();
+        let dot = program_dot(&analysis);
+        assert!(dot.contains("WARNING: render_html: input may lack protection for html"));
+        assert!(dot.contains("store saved={html, sql}"));
+        assert!(dot.contains("fillcolor=\"#fff0ed\""));
     }
 }

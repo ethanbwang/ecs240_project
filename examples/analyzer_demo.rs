@@ -12,8 +12,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for page in result.pages {
         for warning in page.analysis.warnings {
             println!(
-                "WARNING: page {} node #{}: {} may receive {:?}",
-                warning.page, warning.node, warning.sink, warning.kinds
+                "WARNING: page {} node #{}: {}: input may lack protection for {}",
+                warning.page,
+                warning.node,
+                warning.sink,
+                warning.kinds.into_iter().collect::<Vec<_>>().join(", ")
             );
         }
     }

@@ -1,4 +1,4 @@
-//! Single-page static analysis interface.
+//! Static taint analysis for request handlers and persistent stores.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -145,13 +145,14 @@ pub struct PageAnalysis {
     pub store_writes: StoreLabels,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AnalyzedPage {
     pub name: String,
+    pub flow: LabelFlow,
     pub analysis: PageAnalysis,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProgramAnalysis {
     pub store_labels: StoreLabels,
     pub pages: Vec<AnalyzedPage>,
@@ -193,9 +194,14 @@ pub fn analyze_program(program: &Ast) -> Result<ProgramAnalysis, String> {
 
     let pages = pages
         .into_iter()
-        .map(|page| AnalyzedPage {
-            name: page.name.clone(),
-            analysis: analyzer.analyze_page(page, &rules, &store_labels),
+        .map(|page| {
+            let flow = analyze_labels(page, &rules, &store_labels);
+            let analysis = analyze_flow(page, &rules, &store_labels, &flow);
+            AnalyzedPage {
+                name: page.name.clone(),
+                flow,
+                analysis,
+            }
         })
         .collect();
     Ok(ProgramAnalysis {
@@ -225,42 +231,51 @@ impl PageAnalyzer for StaticAnalyzer {
         initial_stores: &StoreLabels,
     ) -> PageAnalysis {
         let flow = analyze_labels(page, rules, initial_stores);
-        let mut warnings = BTreeMap::<(usize, String), Labels>::new();
-        let mut store_writes = StoreLabels::new();
+        analyze_flow(page, rules, initial_stores, &flow)
+    }
+}
 
-        for (index, node) in flow.graph.nodes.iter().enumerate() {
-            let Some(before) = &flow.before[index] else {
-                continue;
-            };
-            match node {
-                GraphNode::Assign(name, expr, _) => {
-                    collect_warnings(expr, before, rules, index, &mut warnings);
-                    if initial_stores.contains_key(name) {
-                        let labels = &flow.after[index].as_ref().unwrap().stores[name];
-                        union_into(store_writes.entry(name.clone()).or_default(), labels);
-                    }
+fn analyze_flow(
+    page: &Page,
+    rules: &SecurityRules,
+    initial_stores: &StoreLabels,
+    flow: &LabelFlow,
+) -> PageAnalysis {
+    let mut warnings = BTreeMap::<(usize, String), Labels>::new();
+    let mut store_writes = StoreLabels::new();
+
+    for (index, node) in flow.graph.nodes.iter().enumerate() {
+        let Some(before) = &flow.before[index] else {
+            continue;
+        };
+        match node {
+            GraphNode::Assign(name, expr, _) => {
+                collect_warnings(expr, before, rules, index, &mut warnings);
+                if initial_stores.contains_key(name) {
+                    let labels = &flow.after[index].as_ref().unwrap().stores[name];
+                    union_into(store_writes.entry(name.clone()).or_default(), labels);
                 }
-                GraphNode::Print(expr, _)
-                | GraphNode::Expr(expr, _)
-                | GraphNode::Branch(expr, _, _) => {
-                    collect_warnings(expr, before, rules, index, &mut warnings);
-                }
-                GraphNode::End => {}
             }
+            GraphNode::Print(expr, _)
+            | GraphNode::Expr(expr, _)
+            | GraphNode::Branch(expr, _, _) => {
+                collect_warnings(expr, before, rules, index, &mut warnings);
+            }
+            GraphNode::End => {}
         }
+    }
 
-        PageAnalysis {
-            warnings: warnings
-                .into_iter()
-                .map(|((node, sink), kinds)| Warning {
-                    page: page.name.clone(),
-                    node,
-                    sink,
-                    kinds,
-                })
-                .collect(),
-            store_writes,
-        }
+    PageAnalysis {
+        warnings: warnings
+            .into_iter()
+            .map(|((node, sink), kinds)| Warning {
+                page: page.name.clone(),
+                node,
+                sink,
+                kinds,
+            })
+            .collect(),
+        store_writes,
     }
 }
 
@@ -427,6 +442,32 @@ mod tests {
         let program = parse_program(source).unwrap();
         let result = analyze_program(&program).unwrap();
         assert_eq!(result.pages[2].analysis.warnings.len(), 1);
+    }
+
+    #[test]
+    fn final_page_results_align_states_and_warnings_with_graph_nodes() {
+        let program = parse_program(include_str!("../examples/cfg_demo.txt")).unwrap();
+        let result = analyze_program(&program).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        for page in &result.pages {
+            assert_eq!(page.flow.before.len(), page.flow.graph.nodes.len());
+            assert_eq!(page.flow.after.len(), page.flow.graph.nodes.len());
+            for warning in &page.analysis.warnings {
+                assert_eq!(warning.page, page.name);
+                assert!(page.flow.before[warning.node].is_some());
+                assert!(matches!(
+                    &page.flow.graph.nodes[warning.node],
+                    GraphNode::Expr(Expr::Call(name, _), _) if name == &warning.sink
+                ));
+            }
+        }
+        let show = &result.pages[1];
+        let warning = &show.analysis.warnings[0];
+        assert_eq!(warning.kinds, Labels::from(["html".into()]));
+        assert_eq!(
+            show.flow.before[warning.node].as_ref().unwrap().stores["saved"],
+            Labels::from(["html".into(), "sql".into()])
+        );
     }
 
     fn analyze(source: &str) -> PageAnalysis {

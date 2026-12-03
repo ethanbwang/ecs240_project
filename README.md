@@ -89,7 +89,7 @@ cargo run --example analyzer_demo
 cargo run --example analyzer_demo -- examples/cfg_demo.txt
 ```
 
-### Visualize control flow
+### Visualize the analysis
 
 Install Graphviz (`dot`), then generate a PDF for a program with branches and
 loops:
@@ -99,8 +99,8 @@ cargo run -- --debug-cfg examples/cfg_demo.txt
 ```
 
 The command prints the PDF path under `debug/`. Rerunning it replaces that
-program's PDF. The graph shows control flow only; it does not mark security
-violations. See [Command line](docs/cli.md) for details.
+program's PDF. The graph shows control flow, possible taint labels, and
+highlighted static warnings. See [Command line](docs/cli.md) for details.
 
 ### Before pushing
 
