@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::ast::{Expr, Page, Stmt};
+use crate::ast::{Ast, Decl, Expr, Item, Page, Stmt};
 use crate::rules::{Builtin, SecurityRules};
 
 pub type Labels = BTreeSet<String>;
@@ -143,6 +143,65 @@ pub struct PageAnalysis {
     pub warnings: Vec<Warning>,
     /// Missing key means no write; empty labels mean a clean write.
     pub store_writes: StoreLabels,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalyzedPage {
+    pub name: String,
+    pub analysis: PageAnalysis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramAnalysis {
+    pub store_labels: StoreLabels,
+    pub pages: Vec<AnalyzedPage>,
+}
+
+/// Analyze every possible request order under the program's declared rules.
+pub fn analyze_program(program: &Ast) -> Result<ProgramAnalysis, String> {
+    let rules = SecurityRules::try_from_ast(program)?;
+    let pages: Vec<&Page> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Page(page) => Some(page),
+            _ => None,
+        })
+        .collect();
+    let mut store_labels: StoreLabels = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Decl(Decl::Store(name, _)) => Some((name.clone(), Labels::new())),
+            _ => None,
+        })
+        .collect();
+
+    let analyzer = StaticAnalyzer;
+    loop {
+        let mut changed = false;
+        for page in &pages {
+            let result = analyzer.analyze_page(page, &rules, &store_labels);
+            for (name, labels) in result.store_writes {
+                changed |= union_into(store_labels.get_mut(&name).unwrap(), &labels);
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let pages = pages
+        .into_iter()
+        .map(|page| AnalyzedPage {
+            name: page.name.clone(),
+            analysis: analyzer.analyze_page(page, &rules, &store_labels),
+        })
+        .collect();
+    Ok(ProgramAnalysis {
+        store_labels,
+        pages,
+    })
 }
 
 pub trait PageAnalyzer {
@@ -317,6 +376,58 @@ mod tests {
     use crate::ast::Literal;
     use crate::interp::{Event, Interpreter, Request};
     use crate::parser::parse_program;
+
+    #[test]
+    fn stored_xss_is_found_across_requests() {
+        let source = "kind html; store saved = \"\"; source input(x) taints html; sink render_html(x) checks html; page show { render_html(saved); } page post { saved = input(\"text\"); }";
+        let program = parse_program(source).unwrap();
+        let result = analyze_program(&program).unwrap();
+        assert_eq!(result.store_labels["saved"], Labels::from(["html".into()]));
+        assert_eq!(result.pages[0].analysis.warnings.len(), 1);
+        assert_eq!(result.pages[0].analysis.warnings[0].sink, "render_html");
+
+        let mut interpreter = Interpreter::new(program).unwrap();
+        interpreter.run(&[
+            Request::new("post", &[("text", "<b>hi</b>")]),
+            Request::new("show", &[]),
+        ]);
+        assert!(interpreter.events.iter().any(|event| matches!(event,
+            Event::Violation { page, sink, kinds }
+                if page == "show" && sink == "render_html" && kinds == &["html"]
+        )));
+    }
+
+    #[test]
+    fn store_labels_reach_through_multiple_handlers() {
+        let source = "kind html; store first = \"\"; store second = \"\"; source input(x) taints html; sink render_html(x) checks html; page show { render_html(first); } page copy { first = second; } page post { second = input(\"text\"); }";
+        let program = parse_program(source).unwrap();
+        let result = analyze_program(&program).unwrap();
+        assert_eq!(result.store_labels["first"], Labels::from(["html".into()]));
+        assert_eq!(result.store_labels["second"], Labels::from(["html".into()]));
+        assert_eq!(result.pages[0].analysis.warnings.len(), 1);
+    }
+
+    #[test]
+    fn protected_store_has_no_cross_request_warning() {
+        let source = "kind html; store saved = \"\"; source input(x) taints html; sanitizer escape_html(x) removes html; sink render_html(x) checks html; page post { saved = escape_html(input(\"text\")); } page show { render_html(saved); }";
+        let program = parse_program(source).unwrap();
+        let result = analyze_program(&program).unwrap();
+        assert!(result.store_labels["saved"].is_empty());
+        assert!(
+            result
+                .pages
+                .iter()
+                .all(|page| page.analysis.warnings.is_empty())
+        );
+    }
+
+    #[test]
+    fn clean_reset_does_not_hide_another_request_order() {
+        let source = "kind html; store saved = \"\"; source input(x) taints html; sink render_html(x) checks html; page post { saved = input(\"text\"); } page reset { saved = \"clean\"; } page show { render_html(saved); }";
+        let program = parse_program(source).unwrap();
+        let result = analyze_program(&program).unwrap();
+        assert_eq!(result.pages[2].analysis.warnings.len(), 1);
+    }
 
     fn analyze(source: &str) -> PageAnalysis {
         let program = parse_program(source).unwrap();

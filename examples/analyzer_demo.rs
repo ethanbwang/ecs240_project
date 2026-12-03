@@ -1,29 +1,20 @@
-use ecs240_project::analyzer::{Labels, PageAnalyzer, StaticAnalyzer, StoreLabels};
-use ecs240_project::ast::{Decl, Item};
+use ecs240_project::analyzer::analyze_program;
 use ecs240_project::parser::parse_program;
-use ecs240_project::rules::SecurityRules;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let program = parse_program(include_str!("../tests/proposal_program.txt"))?;
-    let rules = SecurityRules::try_from_ast(&program)?;
-    let stores: StoreLabels = program
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Decl(Decl::Store(name, _)) => Some((name.clone(), Labels::new())),
-            _ => None,
-        })
-        .collect();
+    let source = match std::env::args().nth(1) {
+        Some(path) => std::fs::read_to_string(path)?,
+        None => include_str!("../tests/proposal_program.txt").to_string(),
+    };
+    let program = parse_program(&source)?;
+    let result = analyze_program(&program)?;
 
-    for item in &program.items {
-        if let Item::Page(page) = item {
-            let result = StaticAnalyzer.analyze_page(page, &rules, &stores);
-            for warning in result.warnings {
-                println!(
-                    "WARNING: page {} node #{}: {} may receive {:?}",
-                    warning.page, warning.node, warning.sink, warning.kinds
-                );
-            }
+    for page in result.pages {
+        for warning in page.analysis.warnings {
+            println!(
+                "WARNING: page {} node #{}: {} may receive {:?}",
+                warning.page, warning.node, warning.sink, warning.kinds
+            );
         }
     }
     Ok(())
