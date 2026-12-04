@@ -2,7 +2,7 @@
 
 Code: [`src/main.rs`](../src/main.rs).
 
-The command-line interface reads a source file, parses it, validates its security declarations, and runs the interpreter. It displays the queries, HTML responses, security violations, and errors generated during execution. Violations include the source file and statement line.
+The command-line interface reads a source file and validates its security declarations. It can run the interpreter and display its events or run static analysis and print warnings. Violations and warnings include the source file and statement line.
 
 ---
 
@@ -15,7 +15,8 @@ The command-line interface reads a source file, parses it, validates its securit
 | Validating security declarations during interpreter setup | done |
 | Creating requests for declared pages | done |
 | Running the interpreter and displaying events | done |
-| Submitting request parameters through the CLI | not implemented |
+| Submitting ordered requests with parameters through the CLI | done |
+| Running static analysis without executing the program | done |
 | Running the static analyzer for the debug PDF | done |
 
 ---
@@ -26,6 +27,21 @@ Run a program by providing its source file:
 
 ```bash
 cargo run -- path/to/file
+```
+
+By default, the CLI runs one request per declared page with empty parameters.
+Use repeatable `--request PAGE` options to run specific pages in the order supplied.
+Each `--param KEY=VALUE` applies to the preceding request. Quote values containing
+spaces or shell characters.
+
+```bash
+cargo run -- examples/cfg_demo.txt --request search --param "name=O'Brien" --request show
+```
+
+Use `--analyze` to print static warnings without running any requests.
+
+```bash
+cargo run -- --analyze examples/cfg_demo.txt
 ```
 
 To generate an analysis PDF for debugging, install Graphviz (`dot`) and run:
@@ -42,7 +58,8 @@ labels that may persist across requests. The
 source-path ID keeps files with the same name distinct. Running the flag again
 for the same source file replaces its PDF; if analysis or rendering fails, the
 previous PDF is preserved. The `debug/` directory is ignored by Git. The flag
-also runs the interpreter as usual.
+also runs the interpreter as usual. Combine it with `--analyze` to print
+warnings and generate the PDF without executing the program.
 
 For example:
 
@@ -55,7 +72,7 @@ The CLI performs the following steps:
 1. Reads the source file.
 2. Converts the source code into tokens using the lexer.
 3. Parses the tokens into an AST.
-4. Creates one empty request for each declared page.
+4. Uses the supplied requests in order, or creates one empty request per declared page.
 5. Initializes the interpreter, which validates and collects security rules through `SecurityRules::try_from_ast`.
 6. Runs the interpreter and displays its events.
 
@@ -87,10 +104,7 @@ The warning occurs because the input reaches `render_html` while still carrying 
 
 ---
 
-## Current Limitations
+## Missing parameters
 
-Currently, the CLI creates one request for each declared page with an empty parameter map. Therefore, calls to `input()` return an empty string, although the returned value still receives its declared taint labels.
-
-Submitting custom request parameters and printing static warnings directly in
-the CLI are not implemented yet. Static warnings are available in the PDF and
-through `cargo run --example analyzer_demo`.
+When a request omits a parameter, `input()` returns an empty string with its
+declared taint labels.

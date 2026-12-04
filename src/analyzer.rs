@@ -139,6 +139,22 @@ pub struct Warning {
     pub kinds: Labels,
 }
 
+impl Warning {
+    pub fn diagnostic(&self, source_file: &str) -> String {
+        let location = self.line.map_or_else(
+            || source_file.to_string(),
+            |line| format!("{source_file}:{line}"),
+        );
+        format!(
+            "WARNING: {location}: page {} node #{}: {}: input may lack protection for {}",
+            self.page,
+            self.node,
+            self.sink,
+            self.kinds.iter().cloned().collect::<Vec<_>>().join(", ")
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageAnalysis {
     pub warnings: Vec<Warning>,
@@ -503,6 +519,15 @@ mod tests {
 
     #[test]
     fn observed_violations_have_static_warnings() {
+        let same_sink_twice = concat!(
+            "kind html;\n",
+            "source input(field) taints html;\n",
+            "sink render_html(text) checks html;\n",
+            "page home {\n",
+            "    render_html(input(\"name\"));\n",
+            "    render_html(input(\"name\"));\n",
+            "}\n",
+        );
         let cases = [
             (
                 include_str!("../tests/proposal_program.txt"),
@@ -517,6 +542,10 @@ mod tests {
                     Request::new("show", &[]),
                 ],
             ),
+            (
+                same_sink_twice,
+                vec![Request::new("home", &[("name", "example")])],
+            ),
         ];
 
         for (source, requests) in cases {
@@ -525,24 +554,32 @@ mod tests {
             let mut interpreter = Interpreter::new(program).unwrap();
             interpreter.run(&requests);
 
-            let mut observed = 0;
+            let mut violation_lines = Vec::new();
             for event in &interpreter.events {
                 if let Event::Violation {
-                    page, sink, kinds, ..
+                    page,
+                    sink,
+                    kinds,
+                    line,
                 } = event
                 {
-                    observed += 1;
+                    let line = line.expect("parsed sink statement must have a source line");
+                    violation_lines.push(line);
                     let covered = static_result.pages.iter().any(|result| {
                         result.analysis.warnings.iter().any(|warning| {
                             &warning.page == page
                                 && &warning.sink == sink
+                                && warning.line == Some(line)
                                 && kinds.iter().all(|kind| warning.kinds.contains(kind))
                         })
                     });
                     assert!(covered, "missing static warning for {event:?}");
                 }
             }
-            assert!(observed > 0);
+            assert!(!violation_lines.is_empty());
+            if source == same_sink_twice {
+                assert_eq!(violation_lines, [5, 6]);
+            }
         }
     }
 

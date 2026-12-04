@@ -13,17 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     for page in result.pages {
         for warning in page.analysis.warnings {
-            let location = warning.line.map_or_else(
-                || source_name.to_string(),
-                |line| format!("{source_name}:{line}"),
-            );
-            println!(
-                "WARNING: {location}: page {} node #{}: {}: input may lack protection for {}",
-                warning.page,
-                warning.node,
-                warning.sink,
-                warning.kinds.into_iter().collect::<Vec<_>>().join(", ")
-            );
+            println!("{}", warning.diagnostic(source_name));
         }
     }
     Ok(())
