@@ -23,6 +23,11 @@ pub enum Expr {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
+    /// Source line for a parsed statement; hand-built ASTs may omit it.
+    Located {
+        line: usize,
+        stmt: Box<Stmt>,
+    },
     // ID = <Expr>;
     Assign(String, Expr),
     Print(Expr),

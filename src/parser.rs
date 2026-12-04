@@ -185,7 +185,8 @@ impl<'a> Parser<'a> {
     }
 
     fn stmt(&mut self) -> ParseResult<Stmt> {
-        match self.peek() {
+        let line = self.cur().line;
+        let stmt = match self.peek() {
             Token::Print => {
                 self.advance();
                 self.expect(Token::LParen)?;
@@ -233,7 +234,11 @@ impl<'a> Parser<'a> {
                 self.expect(Token::Semi)?;
                 Ok(Stmt::Expr(e))
             }
-        }
+        }?;
+        Ok(Stmt::Located {
+            line,
+            stmt: Box::new(stmt),
+        })
     }
 
     // Left-recursive: all ops are left-associative with equal precedence
@@ -287,6 +292,33 @@ pub fn parse_program(src: &str) -> Result<Ast, Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bare(stmt: &Stmt) -> &Stmt {
+        match stmt {
+            Stmt::Located { stmt, .. } => stmt,
+            _ => stmt,
+        }
+    }
+
+    fn strip(stmt: Stmt) -> Stmt {
+        match stmt {
+            Stmt::Located { stmt, .. } => strip(*stmt),
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => Stmt::If {
+                cond,
+                then_branch: then_branch.into_iter().map(strip).collect(),
+                else_branch: else_branch.map(|body| body.into_iter().map(strip).collect()),
+            },
+            Stmt::While { cond, body } => Stmt::While {
+                cond,
+                body: body.into_iter().map(strip).collect(),
+            },
+            other => other,
+        }
+    }
 
     fn parse(src: &str) -> Ast {
         parse_program(src).unwrap_or_else(|e| panic!("{e}"))
@@ -349,17 +381,17 @@ mod tests {
         };
         assert_eq!(p.name, "home");
         assert_eq!(p.body.len(), 5);
-        assert!(matches!(p.body[0], Stmt::Assign(ref n, Expr::Call(..)) if n == "x"));
-        assert!(matches!(p.body[1], Stmt::Print(Expr::Var(_))));
-        assert!(matches!(p.body[2], Stmt::Expr(Expr::Call(..))));
+        assert!(matches!(bare(&p.body[0]), Stmt::Assign(n, Expr::Call(..)) if n == "x"));
+        assert!(matches!(bare(&p.body[1]), Stmt::Print(Expr::Var(_))));
+        assert!(matches!(bare(&p.body[2]), Stmt::Expr(Expr::Call(..))));
         assert!(matches!(
-            p.body[3],
+            bare(&p.body[3]),
             Stmt::If {
                 else_branch: Some(_),
                 ..
             }
         ));
-        assert!(matches!(p.body[4], Stmt::While { .. }));
+        assert!(matches!(bare(&p.body[4]), Stmt::While { .. }));
     }
 
     #[test]
@@ -370,8 +402,8 @@ mod tests {
         };
         let v = |s: &str| Box::new(Expr::Var(s.into()));
         assert_eq!(
-            p.body[0],
-            Stmt::Expr(Expr::BinOp(
+            bare(&p.body[0]),
+            &Stmt::Expr(Expr::BinOp(
                 Box::new(Expr::BinOp(v("a"), Op::Add, v("b"))),
                 Op::Eq,
                 v("c"),
@@ -386,7 +418,7 @@ mod tests {
             panic!()
         };
         assert!(matches!(
-            &p.body[0],
+            bare(&p.body[0]),
             Stmt::Assign(_, Expr::BinOp(_, Op::Add, rhs)) if matches!(**rhs, Expr::BinOp(_, Op::Lt, _))
         ));
     }
@@ -464,7 +496,32 @@ mod tests {
                 }),
             ],
         };
-        assert_eq!(ast, expected_ast);
+        let Item::Page(page) = &ast.items[6] else {
+            panic!()
+        };
+        let lines: Vec<_> = page
+            .body
+            .iter()
+            .map(|stmt| match stmt {
+                Stmt::Located { line, .. } => *line,
+                _ => panic!("missing statement line"),
+            })
+            .collect();
+        assert_eq!(lines, [7, 8, 9, 10, 11]);
+        let without_locations = Ast {
+            items: ast
+                .items
+                .into_iter()
+                .map(|item| match item {
+                    Item::Page(mut page) => {
+                        page.body = page.body.into_iter().map(strip).collect();
+                        Item::Page(page)
+                    }
+                    other => other,
+                })
+                .collect(),
+        };
+        assert_eq!(without_locations, expected_ast);
     }
 
     #[test]

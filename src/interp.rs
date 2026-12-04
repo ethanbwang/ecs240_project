@@ -101,6 +101,7 @@ pub enum Event {
         page: String,
         sink: String,
         kinds: Vec<String>,
+        line: Option<usize>,
     },
     /// The request stopped because of an error.
     Error { page: String, message: String },
@@ -116,6 +117,7 @@ pub struct Interpreter {
     stores: HashMap<String, Value>,
     /// The page of the current request.
     page: String,
+    current_line: Option<usize>,
     /// The parameters of the current request.
     params: BTreeMap<String, String>,
     /// The local variables of the current request.
@@ -160,6 +162,7 @@ impl Interpreter {
             rules,
             stores,
             page: String::new(),
+            current_line: None,
             params: BTreeMap::new(),
             locals: HashMap::new(),
             events: Vec::new(),
@@ -175,6 +178,7 @@ impl Interpreter {
 
     fn run_request(&mut self, request: &Request) {
         self.page = request.page.clone();
+        self.current_line = None;
         self.params = request.params.clone();
         self.locals.clear();
         let page = self.pages.iter().find(|p| p.name == request.page);
@@ -200,6 +204,13 @@ impl Interpreter {
     /// Executes one statement (like `interpret` in HW1).
     fn interpret(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
+            Stmt::Located { line, stmt } => {
+                let previous = self.current_line;
+                self.current_line = Some(*line);
+                let result = self.interpret(stmt);
+                self.current_line = previous;
+                result?;
+            }
             Stmt::Assign(name, expr) => {
                 let value = self.eval(expr)?;
                 if let Some(slot) = self.stores.get_mut(name) {
@@ -303,6 +314,7 @@ impl Interpreter {
                         page: self.page.clone(),
                         sink: name.to_string(),
                         kinds: missing,
+                        line: self.current_line,
                     });
                 }
                 Ok(Value::clean(Data::Str(String::new())))
@@ -478,6 +490,7 @@ mod tests {
             page: page.to_string(),
             sink: sink.to_string(),
             kinds: names(kinds),
+            line: None,
         }
     }
 
