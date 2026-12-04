@@ -162,11 +162,13 @@ pub struct ProgramAnalysis {
 /// Analyze every possible request order under the program's declared rules.
 pub fn analyze_program(program: &Ast) -> Result<ProgramAnalysis, String> {
     let rules = SecurityRules::try_from_ast(program)?;
+    // The interpreter dispatches requests to the first declaration of a page.
+    let mut seen_pages = BTreeSet::new();
     let pages: Vec<&Page> = program
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Page(page) => Some(page),
+            Item::Page(page) if seen_pages.insert(page.name.as_str()) => Some(page),
             _ => None,
         })
         .collect();
@@ -401,6 +403,25 @@ mod tests {
     use crate::ast::Literal;
     use crate::interp::{Event, Interpreter, Request};
     use crate::parser::parse_program;
+
+    #[test]
+    fn duplicate_page_name_uses_first_handler() {
+        let program = crate::parser::parse_program(
+            r#"
+                kind html;
+                source input(field) taints html;
+                sink render_html(text) checks html;
+                page home { render_html("clean"); }
+                page home { render_html(input("name")); }
+            "#,
+        )
+        .unwrap();
+
+        let analysis = analyze_program(&program).unwrap();
+        assert_eq!(analysis.pages.len(), 1);
+        assert_eq!(analysis.pages[0].name, "home");
+        assert!(analysis.pages[0].analysis.warnings.is_empty());
+    }
 
     #[test]
     fn stored_xss_is_found_across_requests() {
