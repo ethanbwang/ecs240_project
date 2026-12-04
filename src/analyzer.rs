@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::ast::{Ast, Decl, Expr, Item, Page, Stmt};
+use crate::interp::{Data, binop, literal_data};
 use crate::rules::{Builtin, SecurityRules};
 
 pub type Labels = BTreeSet<String>;
@@ -54,7 +55,16 @@ pub fn analyze_labels(
         let mut state = before[index].as_ref().unwrap().clone();
         transfer(&graph.nodes[index], &mut state, rules);
         after[index] = Some(state.clone());
-        for next in graph.nodes[index].successors() {
+        let node = &graph.nodes[index];
+        let successors = match node {
+            GraphNode::Branch(condition, yes, no) => match constant_data(condition) {
+                Some(Data::Bool(true)) => vec![*yes],
+                Some(Data::Bool(false)) => vec![*no],
+                _ => node.successors(),
+            },
+            _ => node.successors(),
+        };
+        for next in successors {
             let changed = match &mut before[next] {
                 Some(existing) => existing.join(&state),
                 slot @ None => {
@@ -72,6 +82,17 @@ pub fn analyze_labels(
         graph,
         before,
         after,
+    }
+}
+
+/// Evaluate literal-only expressions with the interpreter's operator semantics.
+fn constant_data(expr: &Expr) -> Option<Data> {
+    match expr {
+        Expr::Lit(literal) => Some(literal_data(literal)),
+        Expr::BinOp(left, op, right) => {
+            binop(*op, constant_data(left)?, constant_data(right)?).ok()
+        }
+        Expr::Var(_) | Expr::Call(..) => None,
     }
 }
 
@@ -660,6 +681,24 @@ mod tests {
     }
 
     #[test]
+    fn constant_conditions_skip_unreachable_sinks() {
+        let source = r#"kind sql;
+source input(field) taints sql;
+sink execute_sql(query) checks sql;
+page p {
+    name = input("name");
+    if (1 == 0) {
+        execute_sql(name);
+    }
+    while ((1 + 1) == 2) {
+        print("loop");
+    }
+    execute_sql(name);
+}"#;
+        assert!(analyze(source).warnings.is_empty());
+    }
+
+    #[test]
     fn warning_after_branch_is_reported_once() {
         let source = "kind html; source input(x) taints html; sink render_html(x) checks html; page p { if (true) { x = input(\"name\"); } else { x = \"clean\"; } render_html(x); }";
         let result = analyze(source);
@@ -745,7 +784,7 @@ mod tests {
     #[test]
     fn branch_join_keeps_labels_from_either_path() {
         let flow = flow(
-            "kind html; source input(x) taints html; sink render_html(x) checks html; page p { if (true) { x = input(\"name\"); } else { x = \"clean\"; } render_html(x); x = \"clean\"; render_html(x); }",
+            "kind html; source input(x) taints html; sink render_html(x) checks html; page p { if (input(\"choice\") == \"yes\") { x = input(\"name\"); } else { x = \"clean\"; } render_html(x); x = \"clean\"; render_html(x); }",
         );
         let calls: Vec<_> = flow
             .graph
@@ -767,7 +806,7 @@ mod tests {
     #[test]
     fn loop_repeats_until_labels_reach_the_exit() {
         let flow = flow(
-            "kind html; source input(x) taints html; sink render_html(x) checks html; page p { x = \"clean\"; while (true) { x = input(\"name\"); } render_html(x); }",
+            "kind html; source input(x) taints html; sink render_html(x) checks html; page p { x = \"clean\"; while (input(\"again\") == \"yes\") { x = input(\"name\"); } render_html(x); }",
         );
         let state = before_call(&flow, "render_html");
         assert_eq!(state.locals["x"], Labels::from(["html".into()]));
@@ -776,7 +815,7 @@ mod tests {
     #[test]
     fn loop_propagates_labels_across_multiple_iterations() {
         let flow = flow(
-            "kind html; source input(x) taints html; sink render_html(x) checks html; page p { a = \"\"; b = \"\"; c = \"\"; d = \"\"; while (true) { a = b; b = c; c = d; d = input(\"name\"); } render_html(a); }",
+            "kind html; source input(x) taints html; sink render_html(x) checks html; page p { a = \"\"; b = \"\"; c = \"\"; d = \"\"; while (input(\"again\") == \"yes\") { a = b; b = c; c = d; d = input(\"name\"); } render_html(a); }",
         );
         let state = before_call(&flow, "render_html");
         assert_eq!(state.locals["a"], Labels::from(["html".into()]));

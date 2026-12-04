@@ -323,7 +323,7 @@ impl Interpreter {
     }
 }
 
-fn literal_data(lit: &Literal) -> Data {
+pub(crate) fn literal_data(lit: &Literal) -> Data {
     match lit {
         Literal::Str(s) => Data::Str(s.clone()),
         Literal::Int(n) => Data::Int(*n),
@@ -332,7 +332,7 @@ fn literal_data(lit: &Literal) -> Data {
 }
 
 /// The data part of `a op b`. Mixing types is a type error.
-fn binop(op: Op, a: Data, b: Data) -> Result<Data, String> {
+pub(crate) fn binop(op: Op, a: Data, b: Data) -> Result<Data, String> {
     match (op, a, b) {
         (Op::Add, Data::Str(x), Data::Str(y)) => Ok(Data::Str(x + &y)),
         (Op::Add, Data::Int(x), Data::Int(y)) => match x.checked_add(y) {
