@@ -52,6 +52,12 @@ impl<'a> Parser<'a> {
         &self.tokens[self.pos.min(self.tokens.len() - 1)]
     }
 
+    fn pos(&self) -> Pos {
+        // Position of the current token
+        let s = self.cur();
+        Pos::new(s.line, s.col)
+    }
+
     fn peek(&self) -> &Token {
         &self.cur().tok
     }
@@ -119,12 +125,13 @@ impl<'a> Parser<'a> {
     }
 
     fn decl(&mut self) -> ParseResult<Decl> {
+        let pos = self.pos();
         let d = match self.advance() {
-            Token::Kind => Decl::Kind(self.ident()?),
+            Token::Kind => DeclKind::Kind(self.ident()?),
             Token::Store => {
                 let name = self.ident()?;
                 self.expect(Token::Assign)?;
-                Decl::Store(name, self.literal()?)
+                DeclKind::Store(name, self.literal()?)
             }
             kw @ (Token::Source | Token::Sink | Token::Sanitizer) => {
                 let name = self.ident()?;
@@ -134,7 +141,7 @@ impl<'a> Parser<'a> {
                 match kw {
                     Token::Source => {
                         self.expect(Token::Taints)?;
-                        Decl::Source {
+                        DeclKind::Source {
                             name,
                             param,
                             taints: self.ids()?,
@@ -142,7 +149,7 @@ impl<'a> Parser<'a> {
                     }
                     Token::Sink => {
                         self.expect(Token::Checks)?;
-                        Decl::Sink {
+                        DeclKind::Sink {
                             name,
                             param,
                             checks: self.ids()?,
@@ -150,7 +157,7 @@ impl<'a> Parser<'a> {
                     }
                     _ => {
                         self.expect(Token::Removes)?;
-                        Decl::Sanitizer {
+                        DeclKind::Sanitizer {
                             name,
                             param,
                             removes: self.ids()?,
@@ -164,14 +171,15 @@ impl<'a> Parser<'a> {
             }
         };
         self.expect(Token::Semi)?;
-        Ok(d)
+        Ok(Decl::new(d, pos))
     }
 
     fn page(&mut self) -> ParseResult<Page> {
+        let pos = self.pos();
         self.expect(Token::Page)?;
         let name = self.ident()?;
         let body = self.block()?;
-        Ok(Page { name, body })
+        Ok(Page { name, body, pos })
     }
 
     fn block(&mut self) -> ParseResult<Vec<Stmt>> {
@@ -185,15 +193,15 @@ impl<'a> Parser<'a> {
     }
 
     fn stmt(&mut self) -> ParseResult<Stmt> {
-        let line = self.cur().line;
-        let stmt = match self.peek() {
+        let pos = self.pos();
+        let kind = match self.peek() {
             Token::Print => {
                 self.advance();
                 self.expect(Token::LParen)?;
                 let e = self.expr()?;
                 self.expect(Token::RParen)?;
                 self.expect(Token::Semi)?;
-                Ok(Stmt::Print(e))
+                Ok(StmtKind::Print(e))
             }
             Token::If => {
                 self.advance();
@@ -207,7 +215,7 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                Ok(Stmt::If {
+                Ok(StmtKind::If {
                     cond,
                     then_branch,
                     else_branch,
@@ -219,7 +227,7 @@ impl<'a> Parser<'a> {
                 let cond = self.expr()?;
                 self.expect(Token::RParen)?;
                 let body = self.block()?;
-                Ok(Stmt::While { cond, body })
+                Ok(StmtKind::While { cond, body })
             }
             // ID = <Expr>;
             Token::Ident(_) if *self.peek_at(1) == Token::Assign => {
@@ -227,18 +235,15 @@ impl<'a> Parser<'a> {
                 self.advance(); // `=`
                 let e = self.expr()?;
                 self.expect(Token::Semi)?;
-                Ok(Stmt::Assign(name, e))
+                Ok(StmtKind::Assign(name, e))
             }
             _ => {
                 let e = self.expr()?;
                 self.expect(Token::Semi)?;
-                Ok(Stmt::Expr(e))
+                Ok(StmtKind::Expr(e))
             }
         }?;
-        Ok(Stmt::Located {
-            line,
-            stmt: Box::new(stmt),
-        })
+        Ok(Stmt::new(kind, pos))
     }
 
     // Left-recursive: all ops are left-associative with equal precedence
@@ -253,28 +258,35 @@ impl<'a> Parser<'a> {
             };
             self.advance();
             let rhs = self.term()?;
-            lhs = Expr::BinOp(Box::new(lhs), op, Box::new(rhs));
+            // A binary expression starts where its left operand starts
+            let pos = lhs.pos;
+            lhs = Expr::new(ExprKind::BinOp(Box::new(lhs), op, Box::new(rhs)), pos);
         }
     }
 
     fn term(&mut self) -> ParseResult<Expr> {
+        let pos = self.pos();
         match self.peek().clone() {
-            Token::Int(_) | Token::Str(_) | Token::Bool(_) => Ok(Expr::Lit(self.literal()?)),
+            Token::Int(_) | Token::Str(_) | Token::Bool(_) => {
+                Ok(Expr::new(ExprKind::Lit(self.literal()?), pos))
+            }
             Token::Ident(name) => {
                 self.advance();
                 if *self.peek() == Token::LParen {
                     self.advance();
                     let arg = self.expr()?;
                     self.expect(Token::RParen)?;
-                    Ok(Expr::Call(name, Box::new(arg)))
+                    Ok(Expr::new(ExprKind::Call(name, Box::new(arg)), pos))
                 } else {
-                    Ok(Expr::Var(name))
+                    Ok(Expr::new(ExprKind::Var(name), pos))
                 }
             }
             Token::LParen => {
                 self.advance();
-                let e = self.expr()?;
+                // `(e)` starts at the `(`
+                let mut e = self.expr()?;
                 self.expect(Token::RParen)?;
+                e.pos = pos;
                 Ok(e)
             }
             other => self.error(format!("expected expression, found {other}")),
@@ -293,31 +305,67 @@ pub fn parse_program(src: &str) -> Result<Ast, Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
 
-    fn bare(stmt: &Stmt) -> &Stmt {
-        match stmt {
-            Stmt::Located { stmt, .. } => stmt,
-            _ => stmt,
+    fn bare(stmt: &Stmt) -> &StmtKind {
+        &stmt.kind
+    }
+
+    // Shorthands for position-free nodes, for comparing against parsed ASTs
+    fn e(kind: ExprKind) -> Expr {
+        kind.into()
+    }
+
+    fn st(kind: StmtKind) -> Stmt {
+        kind.into()
+    }
+
+    fn d(kind: DeclKind) -> Item {
+        Item::Decl(kind.into())
+    }
+
+    // Reset every position to `Pos::default()`
+    fn strip_expr(expr: &mut Expr) {
+        expr.pos = Pos::default();
+        match &mut expr.kind {
+            ExprKind::Call(_, arg) => strip_expr(arg),
+            ExprKind::BinOp(lhs, _, rhs) => {
+                strip_expr(lhs);
+                strip_expr(rhs);
+            }
+            ExprKind::Lit(_) | ExprKind::Var(_) => {}
         }
     }
 
-    fn strip(stmt: Stmt) -> Stmt {
-        match stmt {
-            Stmt::Located { stmt, .. } => strip(*stmt),
-            Stmt::If {
+    fn strip_stmt(stmt: &mut Stmt) {
+        stmt.pos = Pos::default();
+        match &mut stmt.kind {
+            StmtKind::Assign(_, e) | StmtKind::Print(e) | StmtKind::Expr(e) => strip_expr(e),
+            StmtKind::If {
                 cond,
                 then_branch,
                 else_branch,
-            } => Stmt::If {
-                cond,
-                then_branch: then_branch.into_iter().map(strip).collect(),
-                else_branch: else_branch.map(|body| body.into_iter().map(strip).collect()),
-            },
-            Stmt::While { cond, body } => Stmt::While {
-                cond,
-                body: body.into_iter().map(strip).collect(),
-            },
-            other => other,
+            } => {
+                strip_expr(cond);
+                then_branch.iter_mut().for_each(strip_stmt);
+                else_branch.iter_mut().flatten().for_each(strip_stmt);
+            }
+            StmtKind::While { cond, body } => {
+                strip_expr(cond);
+                body.iter_mut().for_each(strip_stmt);
+            }
         }
+    }
+
+    fn strip(mut ast: Ast) -> Ast {
+        for item in &mut ast.items {
+            match item {
+                Item::Decl(decl) => decl.pos = Pos::default(),
+                Item::Page(page) => {
+                    page.pos = Pos::default();
+                    page.body.iter_mut().for_each(strip_stmt);
+                }
+            }
+        }
+        ast
     }
 
     fn parse(src: &str) -> Ast {
@@ -338,23 +386,26 @@ mod tests {
             "#,
         );
         assert_eq!(
-            ast.items,
+            strip(ast).items,
             vec![
-                Item::Decl(Decl::Kind("XSS".into())),
-                Item::Decl(Decl::Kind("SQLi".into())),
-                Item::Decl(Decl::Store("greeting".into(), Literal::Str("hi".into()))),
-                Item::Decl(Decl::Store("limit".into(), Literal::Int(10))),
-                Item::Decl(Decl::Source {
+                d(DeclKind::Kind("XSS".into())),
+                d(DeclKind::Kind("SQLi".into())),
+                d(DeclKind::Store(
+                    "greeting".into(),
+                    Literal::Str("hi".into())
+                )),
+                d(DeclKind::Store("limit".into(), Literal::Int(10))),
+                d(DeclKind::Source {
                     name: "getParam".into(),
                     param: "p".into(),
                     taints: vec!["XSS".into(), "SQLi".into()],
                 }),
-                Item::Decl(Decl::Sink {
+                d(DeclKind::Sink {
                     name: "render".into(),
                     param: "h".into(),
                     checks: vec!["XSS".into()],
                 }),
-                Item::Decl(Decl::Sanitizer {
+                d(DeclKind::Sanitizer {
                     name: "escape".into(),
                     param: "s".into(),
                     removes: vec!["XSS".into()],
@@ -381,17 +432,31 @@ mod tests {
         };
         assert_eq!(p.name, "home");
         assert_eq!(p.body.len(), 5);
-        assert!(matches!(bare(&p.body[0]), Stmt::Assign(n, Expr::Call(..)) if n == "x"));
-        assert!(matches!(bare(&p.body[1]), Stmt::Print(Expr::Var(_))));
-        assert!(matches!(bare(&p.body[2]), Stmt::Expr(Expr::Call(..))));
+        assert!(
+            matches!(bare(&p.body[0]), StmtKind::Assign(n, Expr { kind: ExprKind::Call(..), .. }) if n == "x")
+        );
+        assert!(matches!(
+            bare(&p.body[1]),
+            StmtKind::Print(Expr {
+                kind: ExprKind::Var(_),
+                ..
+            })
+        ));
+        assert!(matches!(
+            bare(&p.body[2]),
+            StmtKind::Expr(Expr {
+                kind: ExprKind::Call(..),
+                ..
+            })
+        ));
         assert!(matches!(
             bare(&p.body[3]),
-            Stmt::If {
+            StmtKind::If {
                 else_branch: Some(_),
                 ..
             }
         ));
-        assert!(matches!(bare(&p.body[4]), Stmt::While { .. }));
+        assert!(matches!(bare(&p.body[4]), StmtKind::While { .. }));
     }
 
     #[test]
@@ -400,14 +465,16 @@ mod tests {
         let Item::Page(p) = &ast.items[0] else {
             panic!()
         };
-        let v = |s: &str| Box::new(Expr::Var(s.into()));
+        let v = |s: &str| Box::new(e(ExprKind::Var(s.into())));
+        let mut stmt = p.body[0].clone();
+        strip_stmt(&mut stmt);
         assert_eq!(
-            bare(&p.body[0]),
-            &Stmt::Expr(Expr::BinOp(
-                Box::new(Expr::BinOp(v("a"), Op::Add, v("b"))),
+            stmt,
+            st(StmtKind::Expr(e(ExprKind::BinOp(
+                Box::new(e(ExprKind::BinOp(v("a"), Op::Add, v("b")))),
                 Op::Eq,
                 v("c"),
-            ))
+            ))))
         );
     }
 
@@ -419,79 +486,63 @@ mod tests {
         };
         assert!(matches!(
             bare(&p.body[0]),
-            Stmt::Assign(_, Expr::BinOp(_, Op::Add, rhs)) if matches!(**rhs, Expr::BinOp(_, Op::Lt, _))
+            StmtKind::Assign(_, Expr { kind: ExprKind::BinOp(_, Op::Add, rhs), .. })
+                if matches!(rhs.kind, ExprKind::BinOp(_, Op::Lt, _))
         ));
     }
 
     #[test]
     fn proposal_program() {
         let ast = parse(include_str!("../tests/proposal_program.txt"));
+        let call = |f: &str, arg: Expr| e(ExprKind::Call(f.into(), Box::new(arg)));
+        let var = |n: &str| e(ExprKind::Var(n.into()));
+        let s = |t: &str| e(ExprKind::Lit(Literal::Str(t.into())));
+        let add = |a: Expr, b: Expr| e(ExprKind::BinOp(Box::new(a), Op::Add, Box::new(b)));
         let expected_ast = Ast {
             items: vec![
-                Item::Decl(Decl::Kind("sql".into())),
-                Item::Decl(Decl::Kind("html".into())),
-                Item::Decl(Decl::Source {
+                d(DeclKind::Kind("sql".into())),
+                d(DeclKind::Kind("html".into())),
+                d(DeclKind::Source {
                     name: "input".into(),
                     param: "field".into(),
                     taints: vec!["sql".into(), "html".into()],
                 }),
-                Item::Decl(Decl::Sink {
+                d(DeclKind::Sink {
                     name: "execute_sql".into(),
                     param: "query".into(),
                     checks: vec!["sql".into()],
                 }),
-                Item::Decl(Decl::Sink {
+                d(DeclKind::Sink {
                     name: "render_html".into(),
                     param: "text".into(),
                     checks: vec!["html".into()],
                 }),
-                Item::Decl(Decl::Sanitizer {
+                d(DeclKind::Sanitizer {
                     name: "sanitize_sql".into(),
                     param: "text".into(),
                     removes: vec!["sql".into()],
                 }),
                 Item::Page(Page {
                     name: "search".into(),
+                    pos: Pos::default(),
                     body: vec![
-                        Stmt::Assign(
-                            "name".into(),
-                            Expr::Call(
-                                "input".into(),
-                                Box::new(Expr::Lit(Literal::Str("name".into()))),
-                            ),
-                        ),
-                        Stmt::Assign(
+                        st(StmtKind::Assign("name".into(), call("input", s("name")))),
+                        st(StmtKind::Assign(
                             "safe_name".into(),
-                            Expr::Call("sanitize_sql".into(), Box::new(Expr::Var("name".into()))),
-                        ),
-                        Stmt::Assign(
+                            call("sanitize_sql", var("name")),
+                        )),
+                        st(StmtKind::Assign(
                             "query".into(),
-                            Expr::Lit(Literal::Str("SELECT * FROM users WHERE name='".into())),
-                        ),
-                        Stmt::Expr(Expr::Call(
-                            "execute_sql".into(),
-                            Box::new(Expr::BinOp(
-                                Box::new(Expr::BinOp(
-                                    Box::new(Expr::Var("query".into())),
-                                    Op::Add,
-                                    Box::new(Expr::Var("safe_name".into())),
-                                )),
-                                Op::Add,
-                                Box::new(Expr::Lit(Literal::Str("'".into()))),
-                            )),
+                            s("SELECT * FROM users WHERE name='"),
                         )),
-                        Stmt::Expr(Expr::Call(
-                            "render_html".into(),
-                            Box::new(Expr::BinOp(
-                                Box::new(Expr::BinOp(
-                                    Box::new(Expr::Lit(Literal::Str("<p>".into()))),
-                                    Op::Add,
-                                    Box::new(Expr::Var("name".into())),
-                                )),
-                                Op::Add,
-                                Box::new(Expr::Lit(Literal::Str("</p>".into()))),
-                            )),
-                        )),
+                        st(StmtKind::Expr(call(
+                            "execute_sql",
+                            add(add(var("query"), var("safe_name")), s("'")),
+                        ))),
+                        st(StmtKind::Expr(call(
+                            "render_html",
+                            add(add(s("<p>"), var("name")), s("</p>")),
+                        ))),
                     ],
                 }),
             ],
@@ -499,29 +550,52 @@ mod tests {
         let Item::Page(page) = &ast.items[6] else {
             panic!()
         };
-        let lines: Vec<_> = page
-            .body
-            .iter()
-            .map(|stmt| match stmt {
-                Stmt::Located { line, .. } => *line,
-                _ => panic!("missing statement line"),
-            })
-            .collect();
+        let lines: Vec<_> = page.body.iter().map(|stmt| stmt.pos.line).collect();
         assert_eq!(lines, [7, 8, 9, 10, 11]);
-        let without_locations = Ast {
-            items: ast
-                .items
-                .into_iter()
-                .map(|item| match item {
-                    Item::Page(mut page) => {
-                        page.body = page.body.into_iter().map(strip).collect();
-                        Item::Page(page)
-                    }
-                    other => other,
-                })
-                .collect(),
+        assert_eq!(strip(ast), expected_ast);
+    }
+
+    #[test]
+    fn node_positions() {
+        // Each node records the position of its first token.
+        let src = "kind html;\n  page p {\n    x = f(a + (b));\n    if (x) {\n      print(\"hi\");\n    }\n  }";
+        let ast = parse(src);
+        assert_eq!(ast.items[0].pos(), Pos::new(1, 1));
+        let Item::Page(p) = &ast.items[1] else {
+            panic!()
         };
-        assert_eq!(without_locations, expected_ast);
+        assert_eq!(p.pos, Pos::new(2, 3));
+
+        // x = f(a + (b));
+        let StmtKind::Assign(_, call) = &p.body[0].kind else {
+            panic!()
+        };
+        assert_eq!(p.body[0].pos, Pos::new(3, 5));
+        assert_eq!(call.pos, Pos::new(3, 9));
+        let ExprKind::Call(_, arg) = &call.kind else {
+            panic!()
+        };
+        assert_eq!(arg.pos, Pos::new(3, 11)); // `a + (b)` starts at `a`
+        let ExprKind::BinOp(lhs, _, rhs) = &arg.kind else {
+            panic!()
+        };
+        assert_eq!(lhs.pos, Pos::new(3, 11));
+        assert_eq!(rhs.pos, Pos::new(3, 15)); // `(b)` starts at `(`
+
+        // if (x) { print("hi"); }
+        let StmtKind::If {
+            cond, then_branch, ..
+        } = &p.body[1].kind
+        else {
+            panic!()
+        };
+        assert_eq!(p.body[1].pos, Pos::new(4, 5));
+        assert_eq!(cond.pos, Pos::new(4, 9));
+        assert_eq!(then_branch[0].pos, Pos::new(5, 7));
+        let StmtKind::Print(lit) = &then_branch[0].kind else {
+            panic!()
+        };
+        assert_eq!(lit.pos, Pos::new(5, 13));
     }
 
     #[test]

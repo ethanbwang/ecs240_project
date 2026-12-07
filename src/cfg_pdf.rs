@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::analyzer::{AnalyzedPage, GraphNode, LabelState, Labels, ProgramAnalysis};
-use crate::ast::{Expr, Literal, Op};
+use crate::ast::{Expr, ExprKind, Literal, Op};
 
 pub fn write_analysis_pdf(
     analysis: &ProgramAnalysis,
@@ -180,13 +180,13 @@ fn node_label(node: &GraphNode) -> String {
 }
 
 fn expr_label(expr: &Expr) -> String {
-    match expr {
-        Expr::Lit(Literal::Int(n)) => n.to_string(),
-        Expr::Lit(Literal::Bool(b)) => b.to_string(),
-        Expr::Lit(Literal::Str(s)) => format!("{s:?}"),
-        Expr::Var(name) => name.clone(),
-        Expr::Call(name, arg) => format!("{name}({})", expr_label(arg)),
-        Expr::BinOp(left, op, right) => {
+    match &expr.kind {
+        ExprKind::Lit(Literal::Int(n)) => n.to_string(),
+        ExprKind::Lit(Literal::Bool(b)) => b.to_string(),
+        ExprKind::Lit(Literal::Str(s)) => format!("{s:?}"),
+        ExprKind::Var(name) => name.clone(),
+        ExprKind::Call(name, arg) => format!("{name}({})", expr_label(arg)),
+        ExprKind::BinOp(left, op, right) => {
             let op = match op {
                 Op::Add => "+",
                 Op::Eq => "==",

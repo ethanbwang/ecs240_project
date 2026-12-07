@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Ast, Decl, Item};
+use crate::ast::{Ast, DeclKind, Item};
 
 /// What a declaration says a function is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,22 +43,25 @@ impl Builtin {
 
 /// Borrows the common fields of a security declaration.
 fn rule_fields(item: &Item) -> Option<(Role, &str, &str, &[String])> {
-    match item {
-        Item::Decl(Decl::Source {
+    let Item::Decl(decl) = item else {
+        return None;
+    };
+    match &decl.kind {
+        DeclKind::Source {
             name,
             param,
             taints,
-        }) => Some((Role::Source, name, param, taints)),
-        Item::Decl(Decl::Sink {
+        } => Some((Role::Source, name, param, taints)),
+        DeclKind::Sink {
             name,
             param,
             checks,
-        }) => Some((Role::Sink, name, param, checks)),
-        Item::Decl(Decl::Sanitizer {
+        } => Some((Role::Sink, name, param, checks)),
+        DeclKind::Sanitizer {
             name,
             param,
             removes,
-        }) => Some((Role::Sanitizer, name, param, removes)),
+        } => Some((Role::Sanitizer, name, param, removes)),
         _ => None,
     }
 }
@@ -146,7 +149,9 @@ impl SecurityRules {
         let mut rules = HashMap::new();
 
         for item in &ast.items {
-            if let Item::Decl(Decl::Kind(name)) = item {
+            if let Item::Decl(decl) = item
+                && let DeclKind::Kind(name) = &decl.kind
+            {
                 declared_kinds.insert(name);
             }
             let Some((role, name, _, kinds)) = rule_fields(item) else {
@@ -182,27 +187,36 @@ impl SecurityRules {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Ast, Decl, Item};
+    use crate::ast::{Ast, DeclKind, Item};
 
     #[test]
     fn collects_security_rules() {
         let ast = Ast {
             items: vec![
-                Item::Decl(Decl::Source {
-                    name: "input".to_string(),
-                    param: "value".to_string(),
-                    taints: vec!["HTML".to_string(), "SQL".to_string()],
-                }),
-                Item::Decl(Decl::Sink {
-                    name: "render_html".to_string(),
-                    param: "value".to_string(),
-                    checks: vec!["HTML".to_string()],
-                }),
-                Item::Decl(Decl::Sanitizer {
-                    name: "escape_html".to_string(),
-                    param: "value".to_string(),
-                    removes: vec!["HTML".to_string()],
-                }),
+                Item::Decl(
+                    DeclKind::Source {
+                        name: "input".to_string(),
+                        param: "value".to_string(),
+                        taints: vec!["HTML".to_string(), "SQL".to_string()],
+                    }
+                    .into(),
+                ),
+                Item::Decl(
+                    DeclKind::Sink {
+                        name: "render_html".to_string(),
+                        param: "value".to_string(),
+                        checks: vec!["HTML".to_string()],
+                    }
+                    .into(),
+                ),
+                Item::Decl(
+                    DeclKind::Sanitizer {
+                        name: "escape_html".to_string(),
+                        param: "value".to_string(),
+                        removes: vec!["HTML".to_string()],
+                    }
+                    .into(),
+                ),
             ],
         };
 
@@ -222,11 +236,14 @@ mod tests {
     #[test]
     fn rejects_unknown_security_rule() {
         let ast = Ast {
-            items: vec![Item::Decl(Decl::Source {
-                name: "unknown_input".to_string(),
-                param: "value".to_string(),
-                taints: vec![],
-            })],
+            items: vec![Item::Decl(
+                DeclKind::Source {
+                    name: "unknown_input".to_string(),
+                    param: "value".to_string(),
+                    taints: vec![],
+                }
+                .into(),
+            )],
         };
 
         assert!(SecurityRules::validate(&ast).is_err());
@@ -235,11 +252,14 @@ mod tests {
     #[test]
     fn rejects_wrong_rule_role() {
         let ast = Ast {
-            items: vec![Item::Decl(Decl::Sink {
-                name: "input".to_string(),
-                param: "value".to_string(),
-                checks: vec![],
-            })],
+            items: vec![Item::Decl(
+                DeclKind::Sink {
+                    name: "input".to_string(),
+                    param: "value".to_string(),
+                    checks: vec![],
+                }
+                .into(),
+            )],
         };
 
         assert!(SecurityRules::validate(&ast).is_err());
@@ -249,16 +269,22 @@ mod tests {
     fn rejects_duplicate_security_rules() {
         let ast = Ast {
             items: vec![
-                Item::Decl(Decl::Source {
-                    name: "input".to_string(),
-                    param: "value".to_string(),
-                    taints: vec![],
-                }),
-                Item::Decl(Decl::Source {
-                    name: "input".to_string(),
-                    param: "other".to_string(),
-                    taints: vec![],
-                }),
+                Item::Decl(
+                    DeclKind::Source {
+                        name: "input".to_string(),
+                        param: "value".to_string(),
+                        taints: vec![],
+                    }
+                    .into(),
+                ),
+                Item::Decl(
+                    DeclKind::Source {
+                        name: "input".to_string(),
+                        param: "other".to_string(),
+                        taints: vec![],
+                    }
+                    .into(),
+                ),
             ],
         };
 
@@ -269,16 +295,22 @@ mod tests {
     fn checks_rule_roles_before_duplicates_and_kinds() {
         let mut ast = Ast {
             items: vec![
-                Item::Decl(Decl::Source {
-                    name: "input".to_string(),
-                    param: "value".to_string(),
-                    taints: vec!["sql".to_string(), "html".to_string()],
-                }),
-                Item::Decl(Decl::Sink {
-                    name: "input".to_string(),
-                    param: "value".to_string(),
-                    checks: vec![],
-                }),
+                Item::Decl(
+                    DeclKind::Source {
+                        name: "input".to_string(),
+                        param: "value".to_string(),
+                        taints: vec!["sql".to_string(), "html".to_string()],
+                    }
+                    .into(),
+                ),
+                Item::Decl(
+                    DeclKind::Sink {
+                        name: "input".to_string(),
+                        param: "value".to_string(),
+                        checks: vec![],
+                    }
+                    .into(),
+                ),
             ],
         };
 
@@ -291,8 +323,10 @@ mod tests {
             SecurityRules::try_from_ast(&ast).unwrap_err(),
             "`input` uses `html`, which is not a declared kind"
         );
-        ast.items.push(Item::Decl(Decl::Kind("html".to_string())));
-        ast.items.push(Item::Decl(Decl::Kind("sql".to_string())));
+        ast.items
+            .push(Item::Decl(DeclKind::Kind("html".to_string()).into()));
+        ast.items
+            .push(Item::Decl(DeclKind::Kind("sql".to_string()).into()));
         let rules = SecurityRules::try_from_ast(&ast).unwrap();
         assert_eq!(rules.sources["input"].taints, ["sql", "html"]);
     }

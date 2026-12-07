@@ -8,33 +8,35 @@
 //! - `post` saves a comment in the store `comments`, and `show` displays it
 //!   in a later request, so there is a stored XSS.
 //!
-//! The AST is written by hand here.
+//! The AST is written by hand here, so its nodes have no source positions.
 
-use ecs240_project::ast::{Ast, Decl, Expr, Item, Literal, Op, Page, Stmt};
+use ecs240_project::ast::{
+    Ast, Decl, DeclKind, Expr, ExprKind, Item, Literal, Op, Page, Pos, Stmt, StmtKind,
+};
 use ecs240_project::interp::{Interpreter, Request};
 
 fn s(text: &str) -> Expr {
-    Expr::Lit(Literal::Str(text.to_string()))
+    ExprKind::Lit(Literal::Str(text.to_string())).into()
 }
 
 fn v(name: &str) -> Expr {
-    Expr::Var(name.to_string())
+    ExprKind::Var(name.to_string()).into()
 }
 
 fn call(func: &str, arg: Expr) -> Expr {
-    Expr::Call(func.to_string(), Box::new(arg))
+    ExprKind::Call(func.to_string(), Box::new(arg)).into()
 }
 
 fn add(a: Expr, b: Expr) -> Expr {
-    Expr::BinOp(Box::new(a), Op::Add, Box::new(b))
+    ExprKind::BinOp(Box::new(a), Op::Add, Box::new(b)).into()
 }
 
 fn assign(var: &str, expr: Expr) -> Stmt {
-    Stmt::Assign(var.to_string(), expr)
+    StmtKind::Assign(var.to_string(), expr).into()
 }
 
 fn call_stmt(func: &str, arg: Expr) -> Stmt {
-    Stmt::Expr(call(func, arg))
+    StmtKind::Expr(call(func, arg)).into()
 }
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -48,31 +50,32 @@ fn names(list: &[&str]) -> Vec<String> {
 /// sanitizer sanitize_sql(text) removes sql;
 /// store comments = "";
 fn declarations() -> Vec<Decl> {
-    vec![
-        Decl::Kind("sql".to_string()),
-        Decl::Kind("html".to_string()),
-        Decl::Source {
+    let decls = vec![
+        DeclKind::Kind("sql".to_string()),
+        DeclKind::Kind("html".to_string()),
+        DeclKind::Source {
             name: "input".to_string(),
             param: "field".to_string(),
             taints: names(&["sql", "html"]),
         },
-        Decl::Sink {
+        DeclKind::Sink {
             name: "execute_sql".to_string(),
             param: "query".to_string(),
             checks: names(&["sql"]),
         },
-        Decl::Sink {
+        DeclKind::Sink {
             name: "render_html".to_string(),
             param: "text".to_string(),
             checks: names(&["html"]),
         },
-        Decl::Sanitizer {
+        DeclKind::Sanitizer {
             name: "sanitize_sql".to_string(),
             param: "text".to_string(),
             removes: names(&["sql"]),
         },
-        Decl::Store("comments".to_string(), Literal::Str(String::new())),
-    ]
+        DeclKind::Store("comments".to_string(), Literal::Str(String::new())),
+    ];
+    decls.into_iter().map(Decl::from).collect()
 }
 
 /// page search {
@@ -95,6 +98,7 @@ fn search_page() -> Page {
     Page {
         name: "search".to_string(),
         body,
+        pos: Pos::default(),
     }
 }
 
@@ -105,10 +109,12 @@ fn comment_pages() -> Vec<Page> {
     let post = Page {
         name: "post".to_string(),
         body: vec![assign("comments", saved)],
+        pos: Pos::default(),
     };
     let show = Page {
         name: "show".to_string(),
         body: vec![call_stmt("render_html", v("comments"))],
+        pos: Pos::default(),
     };
     vec![post, show]
 }

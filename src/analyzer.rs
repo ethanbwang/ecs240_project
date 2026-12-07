@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::ast::{Ast, Decl, Expr, Item, Page, Stmt};
+use crate::ast::{Ast, Decl, DeclKind, Expr, ExprKind, Item, Page, Pos, Stmt, StmtKind};
 use crate::interp::{Data, binop, literal_data};
 use crate::rules::{Builtin, SecurityRules};
 
@@ -87,12 +87,12 @@ pub fn analyze_labels(
 
 /// Evaluate literal-only expressions with the interpreter's operator semantics.
 fn constant_data(expr: &Expr) -> Option<Data> {
-    match expr {
-        Expr::Lit(literal) => Some(literal_data(literal)),
-        Expr::BinOp(left, op, right) => {
+    match &expr.kind {
+        ExprKind::Lit(literal) => Some(literal_data(literal)),
+        ExprKind::BinOp(left, op, right) => {
             binop(*op, constant_data(left)?, constant_data(right)?).ok()
         }
-        Expr::Var(_) | Expr::Call(..) => None,
+        ExprKind::Var(_) | ExprKind::Call(..) => None,
     }
 }
 
@@ -120,20 +120,20 @@ fn transfer(node: &GraphNode, state: &mut LabelState, rules: &SecurityRules) {
 }
 
 fn expression_labels(expr: &Expr, state: &LabelState, rules: &SecurityRules) -> Labels {
-    match expr {
-        Expr::Lit(_) => Labels::new(),
-        Expr::Var(name) => state
+    match &expr.kind {
+        ExprKind::Lit(_) => Labels::new(),
+        ExprKind::Var(name) => state
             .locals
             .get(name)
             .or_else(|| state.stores.get(name))
             .cloned()
             .unwrap_or_default(),
-        Expr::BinOp(left, _, right) => {
+        ExprKind::BinOp(left, _, right) => {
             let mut labels = expression_labels(left, state, rules);
             labels.extend(expression_labels(right, state, rules));
             labels
         }
-        Expr::Call(name, arg) => {
+        ExprKind::Call(name, arg) => {
             let mut labels = expression_labels(arg, state, rules);
             if let Some(rule) = rules.sources.get(name) {
                 labels.extend(rule.taints.iter().cloned());
@@ -155,6 +155,7 @@ pub struct Warning {
     pub page: String,
     /// Identifies the sink statement within the page's graph.
     pub node: usize,
+    // Where the sink call starts (`None` if the AST has no positions).
     pub line: Option<usize>,
     pub sink: String,
     pub kinds: Labels,
@@ -213,7 +214,10 @@ pub fn analyze_program(program: &Ast) -> Result<ProgramAnalysis, String> {
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Decl(Decl::Store(name, _)) => Some((name.clone(), Labels::new())),
+            Item::Decl(Decl {
+                kind: DeclKind::Store(name, _),
+                ..
+            }) => Some((name.clone(), Labels::new())),
             _ => None,
         })
         .collect();
@@ -281,7 +285,7 @@ fn analyze_flow(
     initial_stores: &StoreLabels,
     flow: &LabelFlow,
 ) -> PageAnalysis {
-    let mut warnings = BTreeMap::<(usize, String), Labels>::new();
+    let mut warnings = WarningMap::new();
     let mut store_writes = StoreLabels::new();
 
     for (index, node) in flow.graph.nodes.iter().enumerate() {
@@ -308,10 +312,10 @@ fn analyze_flow(
     PageAnalysis {
         warnings: warnings
             .into_iter()
-            .map(|((node, sink), kinds)| Warning {
+            .map(|((node, pos, sink), kinds)| Warning {
                 page: page.name.clone(),
                 node,
-                line: flow.graph.lines[node],
+                line: pos.known_line(),
                 sink,
                 kinds,
             })
@@ -320,15 +324,18 @@ fn analyze_flow(
     }
 }
 
+/// Missing labels for each sink call, keyed by graph node, call position and sink name.
+type WarningMap = BTreeMap<(usize, Pos, String), Labels>;
+
 fn collect_warnings(
     expr: &Expr,
     state: &LabelState,
     rules: &SecurityRules,
     node: usize,
-    warnings: &mut BTreeMap<(usize, String), Labels>,
+    warnings: &mut WarningMap,
 ) {
-    match expr {
-        Expr::Call(name, arg) => {
+    match &expr.kind {
+        ExprKind::Call(name, arg) => {
             collect_warnings(arg, state, rules, node, warnings);
             if let Some(sink) = rules.sinks.get(name) {
                 let labels = expression_labels(arg, state, rules);
@@ -339,15 +346,16 @@ fn collect_warnings(
                     .cloned()
                     .collect();
                 if !missing.is_empty() {
-                    union_into(warnings.entry((node, name.clone())).or_default(), &missing);
+                    let key = (node, expr.pos, name.clone());
+                    union_into(warnings.entry(key).or_default(), &missing);
                 }
             }
         }
-        Expr::BinOp(left, _, right) => {
+        ExprKind::BinOp(left, _, right) => {
             collect_warnings(left, state, rules, node, warnings);
             collect_warnings(right, state, rules, node, warnings);
         }
-        Expr::Lit(_) | Expr::Var(_) => {}
+        ExprKind::Lit(_) | ExprKind::Var(_) => {}
     }
 }
 
@@ -397,21 +405,16 @@ impl ControlFlowGraph {
     }
 
     fn add_stmt(&mut self, stmt: &Stmt, next: usize) -> usize {
-        let (stmt, line) = match stmt {
-            Stmt::Located { line, stmt } => (stmt.as_ref(), Some(*line)),
-            _ => (stmt, None),
-        };
         let index = self.nodes.len();
-        self.lines.push(line);
-        match stmt {
-            Stmt::Located { .. } => unreachable!(),
-            Stmt::Assign(name, expr) => {
+        self.lines.push(stmt.pos.known_line());
+        match &stmt.kind {
+            StmtKind::Assign(name, expr) => {
                 self.nodes
                     .push(GraphNode::Assign(name.clone(), expr.clone(), next));
             }
-            Stmt::Print(expr) => self.nodes.push(GraphNode::Print(expr.clone(), next)),
-            Stmt::Expr(expr) => self.nodes.push(GraphNode::Expr(expr.clone(), next)),
-            Stmt::If {
+            StmtKind::Print(expr) => self.nodes.push(GraphNode::Print(expr.clone(), next)),
+            StmtKind::Expr(expr) => self.nodes.push(GraphNode::Expr(expr.clone(), next)),
+            StmtKind::If {
                 cond,
                 then_branch,
                 else_branch,
@@ -424,7 +427,7 @@ impl ControlFlowGraph {
                 let then_entry = self.add_block(then_branch, next);
                 self.nodes[index] = GraphNode::Branch(cond.clone(), then_entry, else_entry);
             }
-            Stmt::While { cond, body } => {
+            StmtKind::While { cond, body } => {
                 self.nodes.push(GraphNode::End);
                 let body_entry = self.add_block(body, index);
                 self.nodes[index] = GraphNode::Branch(cond.clone(), body_entry, next);
@@ -525,7 +528,7 @@ mod tests {
                 assert!(page.flow.before[warning.node].is_some());
                 assert!(matches!(
                     &page.flow.graph.nodes[warning.node],
-                    GraphNode::Expr(Expr::Call(name, _), _) if name == &warning.sink
+                    GraphNode::Expr(Expr { kind: ExprKind::Call(name, _), .. }, _) if name == &warning.sink
                 ));
             }
         }
@@ -549,6 +552,18 @@ mod tests {
             "    render_html(input(\"name\"));\n",
             "}\n",
         );
+        // Two sink calls in one statement, each on its own line.
+        let multi_line_sinks = concat!(
+            "kind html;\n",
+            "source input(field) taints html;\n",
+            "sink render_html(text) checks html;\n",
+            "page home {\n",
+            "    print(\n",
+            "        render_html(input(\"name\")) +\n",
+            "        render_html(input(\"name\"))\n",
+            "    );\n",
+            "}\n",
+        );
         let cases = [
             (
                 include_str!("../tests/proposal_program.txt"),
@@ -565,6 +580,10 @@ mod tests {
             ),
             (
                 same_sink_twice,
+                vec![Request::new("home", &[("name", "example")])],
+            ),
+            (
+                multi_line_sinks,
                 vec![Request::new("home", &[("name", "example")])],
             ),
         ];
@@ -601,6 +620,17 @@ mod tests {
             if source == same_sink_twice {
                 assert_eq!(violation_lines, [5, 6]);
             }
+            if source == multi_line_sinks {
+                assert_eq!(violation_lines, [6, 7]);
+                let mut static_lines: Vec<_> = static_result.pages[0]
+                    .analysis
+                    .warnings
+                    .iter()
+                    .map(|warning| warning.line)
+                    .collect();
+                static_lines.sort();
+                assert_eq!(static_lines, [Some(6), Some(7)]);
+            }
         }
     }
 
@@ -619,9 +649,10 @@ mod tests {
             .items
             .iter()
             .filter_map(|item| match item {
-                crate::ast::Item::Decl(crate::ast::Decl::Store(name, _)) => {
-                    Some((name.clone(), Labels::new()))
-                }
+                crate::ast::Item::Decl(Decl {
+                    kind: DeclKind::Store(name, _),
+                    ..
+                }) => Some((name.clone(), Labels::new())),
                 _ => None,
             })
             .collect();
@@ -747,9 +778,10 @@ page p {
             .items
             .iter()
             .filter_map(|item| match item {
-                crate::ast::Item::Decl(crate::ast::Decl::Store(name, _)) => {
-                    Some((name.clone(), Labels::new()))
-                }
+                crate::ast::Item::Decl(Decl {
+                    kind: DeclKind::Store(name, _),
+                    ..
+                }) => Some((name.clone(), Labels::new())),
                 _ => None,
             })
             .collect();
@@ -762,7 +794,7 @@ page p {
             .nodes
             .iter()
             .position(
-                |node| matches!(node, GraphNode::Expr(Expr::Call(call, _), _) if call == name),
+                |node| matches!(node, GraphNode::Expr(Expr { kind: ExprKind::Call(call, _), .. }, _) if call == name),
             )
             .unwrap();
         flow.before[index].as_ref().unwrap()
@@ -792,7 +824,7 @@ page p {
             .iter()
             .enumerate()
             .filter_map(|(i, node)| {
-                matches!(node, GraphNode::Expr(Expr::Call(name, _), _) if name == "render_html")
+                matches!(node, GraphNode::Expr(Expr { kind: ExprKind::Call(name, _), .. }, _) if name == "render_html")
                     .then_some(i)
             })
             .collect();
@@ -832,15 +864,27 @@ page p {
     }
 
     fn lit(n: i64) -> Expr {
-        Expr::Lit(Literal::Int(n))
+        ExprKind::Lit(Literal::Int(n)).into()
+    }
+
+    fn truth() -> Expr {
+        ExprKind::Lit(Literal::Bool(true)).into()
+    }
+
+    fn page(body: Vec<Stmt>) -> Page {
+        Page {
+            name: "search".into(),
+            body,
+            pos: Default::default(),
+        }
     }
 
     #[test]
     fn straight_line_graph_reaches_end_in_order() {
-        let page = Page {
-            name: "search".into(),
-            body: vec![Stmt::Assign("x".into(), lit(1)), Stmt::Print(lit(2))],
-        };
+        let page = page(vec![
+            StmtKind::Assign("x".into(), lit(1)).into(),
+            StmtKind::Print(lit(2)).into(),
+        ]);
         let graph = ControlFlowGraph::from_page(&page);
         let first = graph.entry;
         let second = graph.nodes[first].successors()[0];
@@ -852,17 +896,15 @@ page p {
 
     #[test]
     fn if_branches_rejoin_at_following_statement() {
-        let page = Page {
-            name: "search".into(),
-            body: vec![
-                Stmt::If {
-                    cond: Expr::Lit(Literal::Bool(true)),
-                    then_branch: vec![Stmt::Assign("x".into(), lit(1))],
-                    else_branch: Some(vec![Stmt::Assign("x".into(), lit(2))]),
-                },
-                Stmt::Print(lit(3)),
-            ],
-        };
+        let page = page(vec![
+            StmtKind::If {
+                cond: truth(),
+                then_branch: vec![StmtKind::Assign("x".into(), lit(1)).into()],
+                else_branch: Some(vec![StmtKind::Assign("x".into(), lit(2)).into()]),
+            }
+            .into(),
+            StmtKind::Print(lit(3)).into(),
+        ]);
         let graph = ControlFlowGraph::from_page(&page);
         let branches = graph.nodes[graph.entry].successors();
         assert_eq!(branches.len(), 2);
@@ -874,16 +916,14 @@ page p {
 
     #[test]
     fn while_body_returns_to_condition_and_can_exit() {
-        let page = Page {
-            name: "search".into(),
-            body: vec![
-                Stmt::While {
-                    cond: Expr::Lit(Literal::Bool(true)),
-                    body: vec![Stmt::Assign("x".into(), lit(1))],
-                },
-                Stmt::Print(lit(2)),
-            ],
-        };
+        let page = page(vec![
+            StmtKind::While {
+                cond: truth(),
+                body: vec![StmtKind::Assign("x".into(), lit(1)).into()],
+            }
+            .into(),
+            StmtKind::Print(lit(2)).into(),
+        ]);
         let graph = ControlFlowGraph::from_page(&page);
         let edges = graph.nodes[graph.entry].successors();
         assert_eq!(graph.nodes[edges[0]].successors(), vec![graph.entry]);
@@ -892,20 +932,19 @@ page p {
 
     #[test]
     fn empty_paths_still_reach_the_next_statement() {
-        let page = Page {
-            name: "search".into(),
-            body: vec![
-                Stmt::If {
-                    cond: Expr::Lit(Literal::Bool(true)),
-                    then_branch: Vec::new(),
-                    else_branch: None,
-                },
-                Stmt::While {
-                    cond: Expr::Lit(Literal::Bool(true)),
-                    body: Vec::new(),
-                },
-            ],
-        };
+        let page = page(vec![
+            StmtKind::If {
+                cond: truth(),
+                then_branch: Vec::new(),
+                else_branch: None,
+            }
+            .into(),
+            StmtKind::While {
+                cond: truth(),
+                body: Vec::new(),
+            }
+            .into(),
+        ]);
         let graph = ControlFlowGraph::from_page(&page);
         let loop_node = graph.nodes[graph.entry].successors()[0];
         assert_eq!(graph.nodes[graph.entry].successors(), vec![loop_node; 2]);

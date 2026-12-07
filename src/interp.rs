@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
-use crate::ast::{Ast, Decl, Expr, Item, Literal, Op, Page, Stmt};
+use crate::ast::{Ast, DeclKind, Expr, ExprKind, Item, Literal, Op, Page, Pos, Stmt, StmtKind};
 use crate::rules::{Builtin, SecurityRules};
 
 /// A set of taint labels, such as `{html, sql}`.
@@ -97,6 +97,7 @@ pub enum Event {
     /// A simulated HTML response.
     Html(String),
     /// A sink got a value that still has labels that the sink checks.
+    /// `line` is where the sink call starts (`None` if the AST has no positions).
     Violation {
         page: String,
         sink: String,
@@ -117,7 +118,6 @@ pub struct Interpreter {
     stores: HashMap<String, Value>,
     /// The page of the current request.
     page: String,
-    current_line: Option<usize>,
     /// The parameters of the current request.
     params: BTreeMap<String, String>,
     /// The local variables of the current request.
@@ -151,10 +151,11 @@ impl Interpreter {
         for item in program.items {
             match item {
                 Item::Page(page) => pages.push(page),
-                Item::Decl(Decl::Store(name, init)) => {
-                    stores.insert(name, Value::clean(literal_data(&init)));
+                Item::Decl(decl) => {
+                    if let DeclKind::Store(name, init) = decl.kind {
+                        stores.insert(name, Value::clean(literal_data(&init)));
+                    }
                 }
-                Item::Decl(_) => {}
             }
         }
         Ok(Interpreter {
@@ -162,7 +163,6 @@ impl Interpreter {
             rules,
             stores,
             page: String::new(),
-            current_line: None,
             params: BTreeMap::new(),
             locals: HashMap::new(),
             events: Vec::new(),
@@ -178,7 +178,6 @@ impl Interpreter {
 
     fn run_request(&mut self, request: &Request) {
         self.page = request.page.clone();
-        self.current_line = None;
         self.params = request.params.clone();
         self.locals.clear();
         let page = self.pages.iter().find(|p| p.name == request.page);
@@ -203,15 +202,8 @@ impl Interpreter {
 
     /// Executes one statement (like `interpret` in HW1).
     fn interpret(&mut self, stmt: &Stmt) -> Result<(), String> {
-        match stmt {
-            Stmt::Located { line, stmt } => {
-                let previous = self.current_line;
-                self.current_line = Some(*line);
-                let result = self.interpret(stmt);
-                self.current_line = previous;
-                result?;
-            }
-            Stmt::Assign(name, expr) => {
+        match &stmt.kind {
+            StmtKind::Assign(name, expr) => {
                 let value = self.eval(expr)?;
                 if let Some(slot) = self.stores.get_mut(name) {
                     *slot = value;
@@ -219,14 +211,14 @@ impl Interpreter {
                     self.locals.insert(name.clone(), value);
                 }
             }
-            Stmt::Print(expr) => {
+            StmtKind::Print(expr) => {
                 let value = self.eval(expr)?;
                 self.events.push(Event::Print(value.data.to_string()));
             }
-            Stmt::Expr(expr) => {
+            StmtKind::Expr(expr) => {
                 self.eval(expr)?;
             }
-            Stmt::If {
+            StmtKind::If {
                 cond,
                 then_branch,
                 else_branch,
@@ -237,7 +229,7 @@ impl Interpreter {
                     self.interpret_block(else_branch)?;
                 }
             }
-            Stmt::While { cond, body } => {
+            StmtKind::While { cond, body } => {
                 // Same shape as the BF loop in HW1.
                 while self.eval_condition(cond)? {
                     self.interpret_block(body)?;
@@ -257,20 +249,20 @@ impl Interpreter {
     }
 
     fn eval(&mut self, expr: &Expr) -> Result<Value, String> {
-        match expr {
-            Expr::Lit(lit) => Ok(Value::clean(literal_data(lit))),
-            Expr::Var(name) => {
+        match &expr.kind {
+            ExprKind::Lit(lit) => Ok(Value::clean(literal_data(lit))),
+            ExprKind::Var(name) => {
                 let found = self.locals.get(name).or_else(|| self.stores.get(name));
                 match found {
                     Some(value) => Ok(value.clone()),
                     None => Err(format!("`{name}` is read before it is assigned")),
                 }
             }
-            Expr::Call(name, arg) => {
+            ExprKind::Call(name, arg) => {
                 let arg = self.eval(arg)?;
-                self.call(name, arg)
+                self.call(name, arg, expr.pos)
             }
-            Expr::BinOp(lhs, op, rhs) => {
+            ExprKind::BinOp(lhs, op, rhs) => {
                 let left = self.eval(lhs)?;
                 let right = self.eval(rhs)?;
                 let data = binop(*op, left.data, right.data)?;
@@ -280,8 +272,9 @@ impl Interpreter {
         }
     }
 
-    /// Calls a built-in function on the value `arg`.
-    fn call(&mut self, name: &str, arg: Value) -> Result<Value, String> {
+    /// Calls a built-in function on the value `arg`. `pos` is where the call
+    /// starts in the source code.
+    fn call(&mut self, name: &str, arg: Value, pos: Pos) -> Result<Value, String> {
         let Some(builtin) = Builtin::from_name(name) else {
             return Err(format!("there is no function `{name}`"));
         };
@@ -314,7 +307,7 @@ impl Interpreter {
                         page: self.page.clone(),
                         sink: name.to_string(),
                         kinds: missing,
-                        line: self.current_line,
+                        line: pos.known_line(),
                     });
                 }
                 Ok(Value::clean(Data::Str(String::new())))
@@ -382,6 +375,7 @@ fn escape_html(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::Decl;
 
     // Helpers for writing ASTs by hand (until the parser is ready).
 
@@ -390,35 +384,35 @@ mod tests {
     }
 
     fn assign(var: &str, expr: Expr) -> Stmt {
-        Stmt::Assign(var.to_string(), expr)
+        StmtKind::Assign(var.to_string(), expr).into()
     }
 
     fn call_stmt(func: &str, arg: Expr) -> Stmt {
-        Stmt::Expr(call(func, arg))
+        StmtKind::Expr(call(func, arg)).into()
     }
 
     fn print(expr: Expr) -> Stmt {
-        Stmt::Print(expr)
+        StmtKind::Print(expr).into()
     }
 
     fn s(text: &str) -> Expr {
-        Expr::Lit(Literal::Str(text.to_string()))
+        ExprKind::Lit(Literal::Str(text.to_string())).into()
     }
 
     fn int(n: i64) -> Expr {
-        Expr::Lit(Literal::Int(n))
+        ExprKind::Lit(Literal::Int(n)).into()
     }
 
     fn v(name: &str) -> Expr {
-        Expr::Var(name.to_string())
+        ExprKind::Var(name.to_string()).into()
     }
 
     fn call(func: &str, arg: Expr) -> Expr {
-        Expr::Call(func.to_string(), Box::new(arg))
+        ExprKind::Call(func.to_string(), Box::new(arg)).into()
     }
 
     fn bin(a: Expr, op: Op, b: Expr) -> Expr {
-        Expr::BinOp(Box::new(a), op, Box::new(b))
+        ExprKind::BinOp(Box::new(a), op, Box::new(b)).into()
     }
 
     fn add(a: Expr, b: Expr) -> Expr {
@@ -429,38 +423,42 @@ mod tests {
         Page {
             name: name.to_string(),
             body,
+            pos: Pos::default(),
         }
     }
 
     fn source(name: &str, taints: &[&str]) -> Decl {
-        Decl::Source {
+        DeclKind::Source {
             name: name.to_string(),
             param: "x".to_string(),
             taints: names(taints),
         }
+        .into()
     }
 
     fn sink(name: &str, checks: &[&str]) -> Decl {
-        Decl::Sink {
+        DeclKind::Sink {
             name: name.to_string(),
             param: "x".to_string(),
             checks: names(checks),
         }
+        .into()
     }
 
     fn sanitizer(name: &str, removes: &[&str]) -> Decl {
-        Decl::Sanitizer {
+        DeclKind::Sanitizer {
             name: name.to_string(),
             param: "x".to_string(),
             removes: names(removes),
         }
+        .into()
     }
 
     /// The policy from the proposal, plus `escape_html`.
     fn policy() -> Vec<Decl> {
         vec![
-            Decl::Kind("sql".to_string()),
-            Decl::Kind("html".to_string()),
+            DeclKind::Kind("sql".to_string()).into(),
+            DeclKind::Kind("html".to_string()).into(),
             source("input", &["sql", "html"]),
             sink("execute_sql", &["sql"]),
             sink("render_html", &["html"]),
@@ -551,7 +549,7 @@ mod tests {
     /// overwrites it with a clean value.
     fn comment_program() -> (Vec<Decl>, Vec<Page>) {
         let mut decls = policy();
-        let store = Decl::Store("comments".to_string(), Literal::Str(String::new()));
+        let store = DeclKind::Store("comments".to_string(), Literal::Str(String::new())).into();
         decls.push(store);
         let saved = add(v("comments"), call("input", s("text")));
         let pages = vec![
@@ -608,11 +606,11 @@ mod tests {
         let body = vec![
             assign("name", call("input", s("name"))),
             assign("msg", s("guest")),
-            Stmt::If {
+            Stmt::from(StmtKind::If {
                 cond,
                 then_branch: welcome,
                 else_branch: None,
-            },
+            }),
             call_stmt("render_html", v("msg")),
         ];
         let request = Request::new("p", &[("name", "admin")]);
@@ -628,11 +626,11 @@ mod tests {
         let cond = bin(v("name"), Op::Eq, s("admin"));
         let body = vec![
             assign("name", call("input", s("name"))),
-            Stmt::If {
+            Stmt::from(StmtKind::If {
                 cond,
                 then_branch: welcome,
                 else_branch: Some(copy_name),
-            },
+            }),
             call_stmt("render_html", v("msg")),
         ];
         let request = Request::new("p", &[("name", "bob")]);
@@ -652,10 +650,10 @@ mod tests {
         let body = vec![
             assign("out", s("")),
             assign("i", int(0)),
-            Stmt::While {
+            Stmt::from(StmtKind::While {
                 cond,
                 body: loop_body,
-            },
+            }),
             call_stmt("render_html", v("out")),
         ];
         let request = Request::new("p", &[("x", "a")]);
@@ -703,7 +701,7 @@ mod tests {
 
         // A built-in declared with the wrong role.
         let decls = vec![
-            Decl::Kind("sql".to_string()),
+            DeclKind::Kind("sql".to_string()).into(),
             sink("sanitize_sql", &["sql"]),
         ];
         assert!(Interpreter::new(program(decls, Vec::new())).is_err());
